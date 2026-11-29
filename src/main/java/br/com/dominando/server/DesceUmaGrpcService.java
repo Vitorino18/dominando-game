@@ -119,6 +119,22 @@ public class DesceUmaGrpcService extends DesceUmaServiceGrpc.DesceUmaServiceImpl
     }
 
     @Override
+    public void heartbeat(AcaoSimplesRequest request, StreamObserver<HeartbeatResponse> responseObserver) {
+        try {
+
+            Sala sala = buscarSalaAutorizada(request.getCodigoSala(), request.getTokenJogador());
+            sala.registrarHeartbeat(request.getTokenJogador());
+
+            HeartbeatResponse resposta = HeartbeatResponse.newBuilder().setRecebido(true).build();
+
+            responseObserver.onNext(resposta);
+            responseObserver.onCompleted();
+        } catch (RuntimeException e) {
+            responderErro(responseObserver, e);
+        }
+    }
+
+    @Override
     public void jogarPeca(JogarPecaRequest request, StreamObserver<AcaoJogoResponse> responseObserver) {
 
         try {
@@ -270,9 +286,11 @@ public class DesceUmaGrpcService extends DesceUmaServiceGrpc.DesceUmaServiceImpl
 
         if (partidaGeral != null && partidaGeral.competicaoEncerrada()) {
             resposta.setCompeticaoEncerrada(true);
-            resposta.setCampeao(partidaGeral.getCampeao().getNome());
-        }
-
+            Jogador campeao = partidaGeral.getCampeao();
+            if (campeao != null) {
+                resposta.setCampeao(campeao.getNome());
+            }
+    }
         responseObserver.onNext(resposta.build());
         responseObserver.onCompleted();
     }

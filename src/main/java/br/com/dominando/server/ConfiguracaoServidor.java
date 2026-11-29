@@ -16,6 +16,12 @@ public class ConfiguracaoServidor {
 
     public static final int MAX_REQUISICOES_POR_SEGUNDO = 20;
 
+    public static final int INTERVALO_HEARTBEAT_SEGUNDOS = 2;
+    public static final int TEMPO_LIMITE_HEARTBEAT_SEGUNDOS = 6;
+    public static final int INTERVALO_VERIFICACAO_CONEXAO_SEGUNDOS = 1;
+    public static final int TEMPO_RECONEXAO_SEGUNDOS = 30;
+    public static final int TEMPO_SALA_ENCERRADA_DESCONEXAO_MINUTOS = 10;
+
     private ConfiguracaoServidor() {
     }
 

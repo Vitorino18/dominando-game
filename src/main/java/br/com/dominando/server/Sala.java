@@ -33,8 +33,14 @@ public class Sala {
     private Long desconectadosDesde;
     private Long competicaoEncerradaDesde;
 
+    private Long prazoReconexaoNanos;
+    private long ultimoTempoReconexaoNotificado = -1;
+    private List<String> jogadoresDesconectados = List.of();
+    private long versaoLoja;
+
     private boolean removida = false;
     private boolean recursosLiberados = false;
+
 
     public Sala(String codigo, String criador) {
         this.codigo = codigo;
@@ -80,7 +86,8 @@ public class Sala {
     }
 
     public synchronized boolean podeIniciar() {
-        return !iniciada && participantes.size() == MAX_JOGADORES;
+        return !iniciada  && participantes.size() == MAX_JOGADORES && participantes.stream().
+                allMatch(participante -> jogadorConectado(participante.getToken()));
     }
 
     public synchronized void iniciarPartida(String tokenCriador) {
@@ -92,7 +99,7 @@ public class Sala {
         }
 
         if (!podeIniciar()) {
-            throw new IllegalStateException("A sala precisa ter 2 jogadores para iniciar.");
+            throw new IllegalStateException("Os dois jogadores precisam estar conectados para iniciar.");
         }
 
         List<String> nomes = new ArrayList<>();
@@ -117,9 +124,8 @@ public class Sala {
             throw new SecurityException("Token inválido.");
         }
 
-        if (!iniciada || partidaGeral == null || partidaGeral.competicaoEncerrada()) {
-            throw new IllegalStateException("Não existe uma competição em andamento.");
-        }
+        verificarCompeticaoDisponivel();
+
         if (!partidaGeral.podeRealizarJogadas()) {
             throw new IllegalStateException("Não é possível jogar durante esta fase.");
         }
@@ -190,16 +196,23 @@ public class Sala {
         }
         // Competição encerrada //
         if (competicaoEncerradaDesde != null) {
-            return tempoExpirado(competicaoEncerradaDesde, ConfiguracaoServidor.TEMPO_SALA_ENCERRADA_MINUTOS);
+            int tempoRetencao = ConfiguracaoServidor.TEMPO_SALA_ENCERRADA_MINUTOS;
+            if (partidaGeral != null && partidaGeral.getMotivoEncerramento() == MotivoEncerramento.DESCONEXAO) {
+                tempoRetencao = ConfiguracaoServidor.TEMPO_SALA_ENCERRADA_DESCONEXAO_MINUTOS;
+            }
+            return tempoExpirado(competicaoEncerradaDesde, tempoRetencao);
         }
+
         // Sala aguardando início //
         if (!iniciada) {
             return tempoExpirado(ultimaAtividade, ConfiguracaoServidor.TEMPO_SALA_AGUARDANDO_MINUTOS);
         }
-        // Todos os jogadores desconectados //
-        if (desconectadosDesde != null && tempoExpirado(desconectadosDesde, ConfiguracaoServidor.TEMPO_DESCONECTADOS_MINUTOS)) {
-            return true;
+
+        // Não remove uma competição durante a reconexão //
+        if (partidaGeral != null && partidaGeral.isPausada()) {
+            return false;
         }
+
         // Competição sem atividade //
         return tempoExpirado(ultimaAtividade, ConfiguracaoServidor.TEMPO_INATIVIDADE_MINUTOS);
     }
@@ -216,6 +229,9 @@ public class Sala {
         if (buscarPorToken(token) == null) {
             throw new SecurityException("Token inválido.");
         }
+
+        verificarConexoes();
+
         if (quantidadeStreamsAtivos(token) >= ConfiguracaoServidor.MAX_STREAMS_POR_JOGADOR) {
             throw Status.RESOURCE_EXHAUSTED.withDescription("Limite de conexões simultâneas atingido.").asRuntimeException();
         }
@@ -234,8 +250,12 @@ public class Sala {
         // Protege contra cancelamento durante o registro //
         if (!assinatura.isAtiva()) {
             assinaturas.remove(assinatura);
+            atualizarDesconexao();
+            verificarConexoes();
             return assinatura;
         }
+
+        verificarConexoes();
 
         // Envia o estado inicial se o jogo já começou //
         if (iniciada && partidaGeral != null) {
@@ -246,6 +266,23 @@ public class Sala {
         notificarJogadores();
         return assinatura;
     }
+
+    private void removerStreamsExpirados() {
+        List<AssinaturaJogo> expiradas = new ArrayList<>();
+
+        for (AssinaturaJogo assinatura : assinaturas) {
+            ParticipanteSala participante = buscarPorToken(assinatura.getToken());
+            if (participante == null || participante.heartbeatExpirado()) {
+                expiradas.add(assinatura);
+            }
+        }
+        assinaturas.removeAll(expiradas);
+
+        for (AssinaturaJogo assinatura : expiradas) {
+            assinatura.encerrarPorHeartbeatExpirado();
+        }
+    }
+
 
     // notificar todos os clientes conectados //
     public synchronized void notificarJogadores() {
@@ -290,6 +327,12 @@ public class Sala {
         resposta.setNumeroRodada(partidaGeral.getNumeroRodada());
         resposta.setFase(converterFase(partidaGeral.getFase()));
 
+        // Informações sobre desconexão //
+        resposta.setPartidaPausada(partidaGeral.isPausada());
+        resposta.addAllJogadoresDesconectados(jogadoresDesconectados);
+        resposta.setTempoReconexaoRestanteSegundos(getTempoReconexaoRestanteSegundos());
+        resposta.setMotivoEncerramento(converterMotivoEncerramento(partidaGeral.getMotivoEncerramento()));
+
         for (Jogador jogador : partidaGeral.getJogadores()) {
             JogadorMensagem dados = JogadorMensagem.newBuilder().setNome(jogador.getNome()).setQuantidadePecas(jogador.quantidadePecas())
                     .setPontuacao(jogador.getPontuacao())
@@ -306,8 +349,10 @@ public class Sala {
         // Verifica se a competição terminou //
         if (partidaGeral.competicaoEncerrada()) {
             resposta.setCompeticaoEncerrada(true);
-            resposta.setCampeao(partidaGeral.getCampeao().getNome());
-
+            Jogador campeao = partidaGeral.getCampeao();
+            if (campeao != null) {
+                resposta.setCampeao(campeao.getNome());
+            }
             return resposta.build();
         }
 
@@ -343,7 +388,8 @@ public class Sala {
         if (partida == null) {
             return resposta.build();
         }
-        if (partidaGeral.podeRealizarJogadas()) {
+
+        if (partidaGeral.getFase() == FasePartida.EM_ANDAMENTO) {
             resposta.setJogadorDaVez(partida.getJogadorVez().getNome());
         }
 
@@ -381,17 +427,141 @@ public class Sala {
     }
 
     private boolean jogadorConectado(String token) {
-        for (AssinaturaJogo assinatura : assinaturas) {
-            if (assinatura.isAtiva() && assinatura.getToken().equals(token)) {
-                return true;
+        ParticipanteSala participante = buscarPorToken(token);
+
+        if (participante == null || participante.heartbeatExpirado()) {
+            return false;
+        }
+        return quantidadeStreamsAtivos(token) > 0;
+    }
+
+    public synchronized void verificarConexoes() {
+        if (removida) {
+            return;
+        }
+        removerStreamsExpirados();
+
+        if (!iniciada || partidaGeral == null || partidaGeral.competicaoEncerrada()) {
+            return;
+        }
+
+        if (partidaGeral.isPausada() && prazoReconexaoExpirado()) {
+            encerrarCompeticaoPorDesconexao();
+            notificarJogadores();
+            return;
+        }
+
+        removerStreamsExpirados();
+
+        List<String> desconectados = new ArrayList<>();
+
+        for (ParticipanteSala participante : participantes) {
+            if (!jogadorConectado(participante.getToken())) {
+                desconectados.add(participante.getNome());
             }
         }
-        return false;
+
+        boolean mudouDesconectados = !jogadoresDesconectados.equals(desconectados);
+
+        if (!desconectados.isEmpty()) {
+            jogadoresDesconectados = List.copyOf(desconectados);
+
+            boolean iniciouPausa = !partidaGeral.isPausada();
+
+            if (iniciouPausa) {
+                pausarPorDesconexao();
+            }
+
+            long tempoRestante = getTempoReconexaoRestanteSegundos();
+
+            if (iniciouPausa || mudouDesconectados || tempoRestante != ultimoTempoReconexaoNotificado) {
+                ultimoTempoReconexaoNotificado = tempoRestante;
+                notificarJogadores();
+            }
+            return;
+        }
+
+
+        if (partidaGeral.isPausada()) {
+            retomarAposReconexao();
+            notificarJogadores();
+        } else {
+            jogadoresDesconectados = List.of();
+        }
+    }
+
+    private void pausarPorDesconexao() {
+        if (!partidaGeral.pausarCompeticao()) {
+            return;
+        }
+
+        prazoReconexaoNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(ConfiguracaoServidor.TEMPO_RECONEXAO_SEGUNDOS);
+        ultimoTempoReconexaoNotificado = -1;
+
+        cancelarTemporizadorLoja();
+        cancelarTemporizadorPreparacao();
+
+        System.out.println("[SALA " + codigo + "] Competição pausada.");
+        System.out.println("[SALA " + codigo + "] Desconectados: " + jogadoresDesconectados);
+    }
+
+    private boolean prazoReconexaoExpirado() {
+        return prazoReconexaoNanos != null && System.nanoTime() - prazoReconexaoNanos >= 0;
+    }
+
+    private long getTempoReconexaoRestanteSegundos() {
+        if (prazoReconexaoNanos == null) {
+            return 0;
+        }
+        long restante = Math.max(0, prazoReconexaoNanos - System.nanoTime());
+        return (restante + 999_999_999L) / 1_000_000_000L;
+    }
+
+    private void retomarAposReconexao() {
+        if (prazoReconexaoExpirado()) {
+            encerrarCompeticaoPorDesconexao();
+            return;
+        }
+
+        if (!partidaGeral.retomarCompeticao()) {
+            return;
+        }
+
+        prazoReconexaoNanos = null;
+        ultimoTempoReconexaoNotificado = -1;
+        jogadoresDesconectados = List.of();
+
+        registrarAtividade();
+        atualizarTemporizadores();
+
+        System.out.println("[SALA " + codigo + "] Competição retomada.");
+    }
+
+    private void encerrarCompeticaoPorDesconexao() {
+        if (!partidaGeral.encerrarPorDesconexao()) {
+            return;
+        }
+
+        prazoReconexaoNanos = null;
+        cancelarTemporizadorLoja();
+        cancelarTemporizadorPreparacao();
+
+        competicaoEncerradaDesde = System.nanoTime();
+        System.out.println("[SALA " + codigo + "] Competição encerrada por desconexão.");
+    }
+
+    private synchronized void cancelarTemporizadorLoja() {
+        versaoLoja++;
+        if (tarefaLoja != null) {
+            tarefaLoja.cancel(false);
+            tarefaLoja = null;
+        }
     }
 
     private synchronized void removerAssinatura(AssinaturaJogo assinatura) {
         if (assinaturas.remove(assinatura)) {
             atualizarDesconexao();
+            verificarConexoes();
             System.out.println("[SALA " + codigo + "] Assinatura removida.");
             notificarJogadores();
         }
@@ -408,7 +578,7 @@ public class Sala {
 
     // temporizador da loja de petiscos //
     private synchronized void agendarEncerramentoLoja() {
-        if (partidaGeral == null || partidaGeral.getFase() != FasePartida.LOJA_PETISCOS) {
+        if (partidaGeral == null || partidaGeral.isPausada() || partidaGeral.getFase() != FasePartida.LOJA_PETISCOS) {
             return;
         }
 
@@ -417,27 +587,29 @@ public class Sala {
             return;
         }
 
-        int numeroLoja = partidaGeral.getLojaPetiscos().getNumeroLoja();
+        long versao = ++versaoLoja;
 
-        tarefaLoja = temporizador.schedule(() -> encerrarLojaAutomaticamente(numeroLoja), LojaPetiscos.DURACAO_SEGUNDOS, TimeUnit.SECONDS);
+        int numeroLoja = partidaGeral.getLojaPetiscos().getNumeroLoja();
+        long tempoRestante = partidaGeral.getLojaPetiscos().getTempoRestanteNanos();
+
+        tarefaLoja = temporizador.schedule(() -> encerrarLojaAutomaticamente(numeroLoja, versao), tempoRestante, TimeUnit.NANOSECONDS);
 
         System.out.println("[SALA " + codigo + "] " + "Encerramento da loja agendado.");
     }
 
-    private synchronized void encerrarLojaAutomaticamente(int numeroLoja) {
-        if (removida) {
+    private synchronized void encerrarLojaAutomaticamente(int numeroLoja, long versao) {
+        if (removida || versao != versaoLoja) {
             return;
         }
         tarefaLoja = null;
+        verificarConexoes();
 
-        if (partidaGeral == null || partidaGeral.competicaoEncerrada()) {
+        if (versao != versaoLoja || partidaGeral == null || partidaGeral.isPausada() || partidaGeral.competicaoEncerrada()) {
             return;
         }
-
         if (partidaGeral.getFase() != FasePartida.LOJA_PETISCOS) {
             return;
         }
-
         if (partidaGeral.getLojaPetiscos().getNumeroLoja() != numeroLoja) {
             return;
         }
@@ -446,12 +618,11 @@ public class Sala {
 
         if (lojaEncerrada) {
             System.out.println("[SALA " + codigo + "] " + "Loja encerrada automaticamente.");
-            System.out.println("[SALA " + codigo + "] " + "Iniciando rodada " + partidaGeral.getNumeroRodada());
 
             atualizarTemporizadores();
             notificarJogadores();
         } else {
-            tarefaLoja = temporizador.schedule(() -> encerrarLojaAutomaticamente(numeroLoja), 100, TimeUnit.MILLISECONDS);
+            agendarEncerramentoLoja();
         }
     }
 
@@ -462,9 +633,8 @@ public class Sala {
         if (participante == null) {
             throw new SecurityException("Token inválido.");
         }
-        if (!iniciada || partidaGeral == null || partidaGeral.competicaoEncerrada()) {
-            throw new IllegalStateException("Não existe uma competição em andamento.");
-        }
+
+        verificarCompeticaoDisponivel();
 
         Jogador jogador = buscarJogador(participante);
 
@@ -480,7 +650,7 @@ public class Sala {
     }
 
     private synchronized void agendarEncerramentoPreparacao() {
-        if (partidaGeral == null || partidaGeral.getFase() != FasePartida.PREPARACAO_RODADA) {
+        if (partidaGeral == null || partidaGeral.isPausada() || partidaGeral.getFase() != FasePartida.PREPARACAO_RODADA) {
             return;
         }
         if (tarefaPreparacao != null && !tarefaPreparacao.isDone()) {
@@ -488,11 +658,11 @@ public class Sala {
         }
 
         long versao = ++versaoPreparacao;
-        long tempoRestante = partidaGeral.getTempoPreparacaoRestanteSegundos();
+        long tempoRestante = partidaGeral.getTempoPreparacaoRestanteNanos();
 
-        tarefaPreparacao = temporizador.schedule(() -> encerrarPreparacaoAutomaticamente(versao), tempoRestante, TimeUnit.SECONDS);
+        tarefaPreparacao = temporizador.schedule(() -> encerrarPreparacaoAutomaticamente(versao), tempoRestante, TimeUnit.NANOSECONDS);
 
-        System.out.println("[SALA " + codigo + "] " + "Preparação da rodada iniciada.");
+        System.out.println("[SALA " + codigo + "] " + "Encerramento da preparação agendado.");
     }
 
     private Jogador buscarJogador(ParticipanteSala participante) {
@@ -505,16 +675,17 @@ public class Sala {
     }
 
     private synchronized void encerrarPreparacaoAutomaticamente(long versao) {
-        if (removida) {
+        if (removida || versao != versaoPreparacao) {
             return;
         }
-        if (versao != versaoPreparacao) {
-            return;
-        }
-
         tarefaPreparacao = null;
+        verificarConexoes();
 
-        if (partidaGeral == null || partidaGeral.getFase() != FasePartida.PREPARACAO_RODADA) {
+        if (versao != versaoPreparacao || partidaGeral == null || partidaGeral.isPausada() || partidaGeral.competicaoEncerrada()) {
+            return;
+        }
+
+        if (partidaGeral.getFase() != FasePartida.PREPARACAO_RODADA) {
             return;
         }
 
@@ -540,11 +711,15 @@ public class Sala {
 
     private synchronized void atualizarTemporizadores() {
         verificarSalaAtiva();
-        if (partidaGeral == null) {
+        if (partidaGeral == null || partidaGeral.isPausada() || partidaGeral.competicaoEncerrada()) {
+            cancelarTemporizadorLoja();
+            cancelarTemporizadorPreparacao();
             return;
         }
         if (partidaGeral.getFase() == FasePartida.LOJA_PETISCOS) {
             agendarEncerramentoLoja();
+        } else if (tarefaLoja != null) {
+            cancelarTemporizadorLoja();
         }
         if (partidaGeral.getFase() == FasePartida.PREPARACAO_RODADA) {
             agendarEncerramentoPreparacao();
@@ -554,14 +729,15 @@ public class Sala {
     }
 
     public synchronized UsoPetisco utilizarPetisco(String token, TipoPetiscos tipo, Integer indicePeca) {
+        verificarSalaAtiva();
+
         ParticipanteSala participante = buscarPorToken(token);
 
         if (participante == null) {
             throw new SecurityException("Token inválido.");
         }
-        if (!iniciada || partidaGeral == null || partidaGeral.competicaoEncerrada()) {
-            throw new IllegalStateException("Não existe uma competição em andamento.");
-        }
+
+        verificarCompeticaoDisponivel();
 
         Jogador jogador = buscarJogador(participante);
 
@@ -578,6 +754,18 @@ public class Sala {
         return uso;
     }
 
+    private void verificarCompeticaoDisponivel() {
+        verificarSalaAtiva();
+        verificarConexoes();
+
+        if (!iniciada || partidaGeral == null || partidaGeral.competicaoEncerrada()) {
+            throw new IllegalStateException("Não existe uma competição em andamento.");
+        }
+        if (partidaGeral.isPausada()) {
+            throw new IllegalStateException("PARTIDA_PAUSADA");
+        }
+    }
+
     public synchronized boolean confirmarPreparacao(String token) {
         verificarSalaAtiva();
         ParticipanteSala participante = buscarPorToken(token);
@@ -585,9 +773,9 @@ public class Sala {
         if (participante == null) {
             throw new SecurityException("Token inválido.");
         }
-        if (!iniciada || partidaGeral == null) {
-            throw new IllegalStateException("Não existe uma competição em andamento.");
-        }
+
+        verificarCompeticaoDisponivel();
+
         if (partidaGeral.preparacaoExpirada()) {
             partidaGeral.encerrarPreparacao();
 
@@ -623,7 +811,19 @@ public class Sala {
         return FasePartidaMensagem.valueOf(fase.name());
     }
 
+    private MotivoEncerramentoMensagem converterMotivoEncerramento(MotivoEncerramento motivo) {
+        return switch (motivo) {
+            case NAO_ENCERRADA -> MotivoEncerramentoMensagem.MOTIVO_NAO_INFORMADO;
+            case VITORIA_NORMAL -> MotivoEncerramentoMensagem.VITORIA_NORMAL;
+            case DESCONEXAO -> MotivoEncerramentoMensagem.DESCONEXAO;
+        };
+    }
+
     private String verificarDisponibilidadeCompra(Jogador jogador, TipoPetiscos tipo) {
+        if (partidaGeral.isPausada()) {
+            return "PARTIDA_PAUSADA";
+        }
+
         LojaPetiscos loja = partidaGeral.getLojaPetiscos();
         InventarioPetiscos inventario = jogador.getInventarioPetiscos();
 
@@ -647,6 +847,10 @@ public class Sala {
     }
     // metodo para o botão para verificar se pode utilizar o petisco //
     private boolean podeUtilizarPetisco(Jogador jogador) {
+        if (partidaGeral.isPausada()) {
+            return false;
+        }
+
         InventarioPetiscos inventario = jogador.getInventarioPetiscos();
         TipoPetiscos tipo = inventario.getPetiscoAtual();
 
@@ -698,11 +902,9 @@ public class Sala {
             removida = true;
             recursosLiberados = true;
 
-            if (tarefaLoja != null) {
-                tarefaLoja.cancel(false);
-                tarefaLoja = null;
-            }
+            cancelarTemporizadorLoja();
             cancelarTemporizadorPreparacao();
+
             assinaturasEncerradas = new ArrayList<>(assinaturas);
             assinaturas.clear();
         }
@@ -734,6 +936,19 @@ public class Sala {
         if (!participante.permitirRequisicao()) {
             throw Status.RESOURCE_EXHAUSTED.withDescription("Muitas requisições. Aguarde um instante.").asRuntimeException();
         }
+    }
+
+    public synchronized void registrarHeartbeat(String token) {
+        verificarSalaAtiva();
+
+        ParticipanteSala participante = buscarPorToken(token);
+
+        if (participante == null) {
+            throw new SecurityException("Token inválido.");
+        }
+        verificarConexoes();
+        participante.registrarHeartbeat();
+        verificarConexoes();
     }
 
 
