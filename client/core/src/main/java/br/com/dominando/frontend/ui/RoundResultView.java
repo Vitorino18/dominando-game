@@ -349,6 +349,25 @@ public final class RoundResultView extends Group implements Disposable {
         finalReceipt.receiptFooter.setText("Bora outra? Crie uma nova mesa.");
     }
 
+    public void showOnlineDisconnection(int human, int opponent) {
+        clearActions();
+        resetContent();
+
+        closedRoundDimmer.setVisible(true);
+        description.setVisible(false);
+
+        finalReceipt.show(false, human, opponent);
+        finalReceipt.showReturnOnly(
+            "PARTIDA ENCERRADA",
+            "Tempo de reconexão esgotado."
+        );
+
+        finalReceipt.returnToStartButton.setText("VOLTAR ÀS MESAS");
+
+        setTouchable(Touchable.enabled);
+        reveal();
+    }
+
     public boolean isFinalReceiptVisible() {
         return isVisible() && (finalReceipt.isVisible() || matchCelebration.isVisible());
     }

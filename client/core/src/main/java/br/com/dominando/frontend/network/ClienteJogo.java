@@ -24,6 +24,7 @@ import br.com.dominando.grpc.TipoPetiscoMensagem;
 import br.com.dominando.grpc.UtilizarPetiscoRequest;
 import br.com.dominando.grpc.UtilizarPetiscoResponse;
 import br.com.dominando.grpc.ConfirmarPreparacaoResponse;
+import br.com.dominando.grpc.HeartbeatResponse;
 
 import io.grpc.Context;
 import io.grpc.Status;
@@ -103,6 +104,11 @@ public final class ClienteJogo implements Disposable {
     public void consultarEstadoJogo(String codigo, String token, Consumer<EstadoJogoResponse> sucesso, Consumer<Throwable> erro) {
         EstadoJogoRequest request = EstadoJogoRequest.newBuilder().setCodigoSala(codigo).setTokenJogador(token).build();
         stub.withDeadlineAfter(3, TimeUnit.SECONDS).consultarEstadoJogo(request, observar(sucesso, erro));
+    }
+
+    public void heartbeat(String codigo, String token, Consumer<HeartbeatResponse> sucesso, Consumer<Throwable> erro) {
+        AcaoSimplesRequest request = AcaoSimplesRequest.newBuilder().setCodigoSala(codigo).setTokenJogador(token).build();
+        stub.withDeadlineAfter(3, TimeUnit.SECONDS).heartbeat(request, observar(sucesso, erro));
     }
 
     public void acompanharJogo(String codigo, String token, Consumer<EstadoJogoResponse> receber, Consumer<Throwable> erro) {

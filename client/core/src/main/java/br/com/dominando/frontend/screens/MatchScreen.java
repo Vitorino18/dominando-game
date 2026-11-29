@@ -61,6 +61,7 @@ import br.com.dominando.grpc.LadoJogada;
 import br.com.dominando.grpc.FasePartidaMensagem;
 import br.com.dominando.grpc.TipoPetiscoMensagem;
 import br.com.dominando.grpc.UtilizarPetiscoResponse;
+import br.com.dominando.grpc.MotivoEncerramentoMensagem;
 
 import java.util.function.BiConsumer;
 import java.util.ArrayList;
@@ -532,6 +533,15 @@ public class MatchScreen extends ScreenAdapter {
     }
 
     private float tempoLojaOnlineRestante() {
+        if (onlineState == null
+            || onlineState.getFase() != FasePartidaMensagem.LOJA_PETISCOS) {
+            return 0f;
+        }
+
+        if (onlineState.getPartidaPausada()) {
+            return onlineState.getTempoLojaRestanteSegundos();
+        }
+
         return Math.max(
             0f,
             (onlineShopDeadlineNanos - System.nanoTime())
@@ -765,18 +775,60 @@ public class MatchScreen extends ScreenAdapter {
         }
     }
 
-    private void mostrarFinalOnline(int minhasTampinhas, int tampinhasAdversario) {
+    private void mostrarFinalOnline(
+        int minhasTampinhas,
+        int tampinhasAdversario
+    ) {
         onlineShowingResult = false;
         onlineFinalShown = true;
 
+        entranceFinished = true;
+        entranceTime = PREPARATION_END;
+
+        matchSettings.close();
+
+        intervalFade.clearActions();
+        intervalFade.remove();
+        intervalView.closeOnline();
+        afterInterval = null;
+
+        limparAnimacaoTorresmoOnline();
+        movingStone = false;
+
+        tableImpact.stop();
+        GameAudio.stop(barAmbience);
+        shuffleSound.stop();
+        dealSound.stop();
+        roundVictorySound.stop();
+        coinRewardSound.stop();
+
         bloquearInteracaoOnline();
         onlineHandsView.setVisible(false);
+
         playerScoreView.setDisplayedScore(minhasTampinhas);
         opponentScoreView.setDisplayedScore(tampinhasAdversario);
+
         roundResultView.clearActions();
         roundResultView.setVisible(false);
 
-        roundResultView.showOnlineMatchWinner(onlinePlayerName.equals(onlineState.getCampeao()), minhasTampinhas, tampinhasAdversario);
+        hudLayer.setVisible(true);
+        hudLayer.toFront();
+        roundResultView.toFront();
+
+        if (onlineState.getMotivoEncerramento()
+            == MotivoEncerramentoMensagem.DESCONEXAO) {
+
+            roundResultView.showOnlineDisconnection(
+                minhasTampinhas,
+                tampinhasAdversario
+            );
+        } else {
+            roundResultView.showOnlineMatchWinner(
+                onlinePlayerName.equals(onlineState.getCampeao()),
+                minhasTampinhas,
+                tampinhasAdversario
+            );
+        }
     }
 
     private boolean podePassarOnline() {
@@ -1356,20 +1408,22 @@ public class MatchScreen extends ScreenAdapter {
         EstadoJogoResponse anterior = onlineState;
         onlineState = estado;
 
-        if (estado != anterior && estado.getFase() == FasePartidaMensagem.LOJA_PETISCOS) {
-            long novoPrazo = System.nanoTime() + estado.getTempoLojaRestanteSegundos() * 1_000_000_000L;
+        if (estado != anterior) {
+            long agora = System.nanoTime();
 
-            boolean mesmaLoja = anterior != null
-                    && anterior.getFase() == FasePartidaMensagem.LOJA_PETISCOS
-                    && anterior.getNumeroRodada() == estado.getNumeroRodada();
+            if (estado.getFase() == FasePartidaMensagem.LOJA_PETISCOS) {
+                onlineShopDeadlineNanos = agora
+                    + estado.getTempoLojaRestanteSegundos()
+                    * 1_000_000_000L;
+            }
 
-            onlineShopDeadlineNanos = mesmaLoja ? Math.min(onlineShopDeadlineNanos, novoPrazo) : novoPrazo;
-        }
+            if (estado.getFase()
+                == FasePartidaMensagem.PREPARACAO_RODADA) {
 
-        if (estado != anterior && estado.getFase() == FasePartidaMensagem.PREPARACAO_RODADA) {
-            long novoPrazo = System.nanoTime() + estado.getTempoPreparacaoRestanteSegundos() * 1_000_000_000L;
-            boolean mesmaPreparacao = anterior != null && anterior.getFase() == FasePartidaMensagem.PREPARACAO_RODADA && anterior.getNumeroRodada() == estado.getNumeroRodada();
-            onlinePreparationDeadlineNanos = mesmaPreparacao ? Math.min(onlinePreparationDeadlineNanos, novoPrazo) : novoPrazo;
+                onlinePreparationDeadlineNanos = agora
+                    + estado.getTempoPreparacaoRestanteSegundos()
+                    * 1_000_000_000L;
+            }
         }
 
         atualizarConfirmacaoOnline();
@@ -1498,13 +1552,27 @@ public class MatchScreen extends ScreenAdapter {
     }
 
     private float tempoPreparacaoOnlineRestante() {
-        return Math.max(0f, (onlinePreparationDeadlineNanos - System.nanoTime()) / 1_000_000_000f);
+        if (onlineState == null
+            || onlineState.getFase()
+            != FasePartidaMensagem.PREPARACAO_RODADA) {
+            return 0f;
+        }
+
+        if (onlineState.getPartidaPausada()) {
+            return onlineState.getTempoPreparacaoRestanteSegundos();
+        }
+
+        return Math.max(
+            0f,
+            (onlinePreparationDeadlineNanos - System.nanoTime())
+                / 1_000_000_000f
+        );
     }
 
     private void atualizarPreparacaoOnline() {
         if (onlineState == null
             || !entranceFinished
-            || onlineConnectionMessage != null
+            || conexaoOnlineInterrompida()
             || onlineShowingResult
             || onlineFinalShown
             || intervalView.isVisible()
@@ -1893,7 +1961,9 @@ public class MatchScreen extends ScreenAdapter {
     private boolean conexaoOnlineInterrompida() {
         return online
             && (onlineConnectionMessage != null
-            || adversarioDesconectadoOnline());
+            || adversarioDesconectadoOnline()
+            || (onlineState != null
+            && onlineState.getPartidaPausada()));
     }
 
     private void atualizarAvisoConexaoOnline() {
@@ -1905,18 +1975,34 @@ public class MatchScreen extends ScreenAdapter {
             || (onlineState != null
             && onlineState.getCompeticaoEncerrada());
 
+        boolean pausada = onlineState != null
+            && onlineState.getPartidaPausada();
+
+        boolean minhaDesconexaoInformada = pausada
+            && onlineState.getJogadoresDesconectadosList()
+            .contains(onlinePlayerName);
+
         boolean recuperandoMinhaConexao =
             "Reconectando...".equals(onlineConnectionMessage)
-                || "Sincronizando...".equals(onlineConnectionMessage);
+                || "Sincronizando...".equals(onlineConnectionMessage)
+                || (onlineConnectionMessage == null
+                && minhaDesconexaoInformada);
 
         boolean aguardandoAdversario =
             onlineConnectionMessage == null
-                && adversarioDesconectadoOnline();
+                && !minhaDesconexaoInformada
+                && (pausada || adversarioDesconectadoOnline());
 
         if (!encerrada
             && (recuperandoMinhaConexao || aguardandoAdversario)) {
 
             suppressImpactAfterReconnect = true;
+
+            long segundos = onlineConnectionMessage == null && pausada
+                ? onlineState.getTempoReconexaoRestanteSegundos()
+                : -1L;
+
+            matchSettings.setReconnectionSeconds(segundos);
             matchSettings.openReconnection(stage, aguardandoAdversario);
             return;
         }

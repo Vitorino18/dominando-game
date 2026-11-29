@@ -54,6 +54,8 @@ public class OpeningDialogs implements Disposable {
     private final Sound clickSound;
     private final Slider effectsVolumeSlider;
     private final Label effectsVolumePercent;
+    private Label reconnectTimer;
+    private Label opponentReconnectTimer;
 
 
     public OpeningDialogs(GameSettings settings, Runnable onRetry) {
@@ -326,15 +328,53 @@ public class OpeningDialogs implements Disposable {
             reconnectOverlay,
             "RECONECTANDO...",
             "Estamos tentando recuperar sua conexão com a mesa.",
-            224
+            288
         );
+
+        reconnectTimer = createReconnectionTimer(reconnectOverlay);
 
         buildMessageOverlay(
             opponentReconnectOverlay,
             "AGUARDANDO ADVERSÁRIO",
             "O adversário perdeu a conexão.\nAguardando ele reconectar à mesa.",
-            224
+            288
         );
+
+        opponentReconnectTimer =
+            createReconnectionTimer(opponentReconnectOverlay);
+    }
+
+    private Label createReconnectionTimer(Group target) {
+        Label timer = new Label(
+            "",
+            new Label.LabelStyle(labelFont, brown)
+        );
+
+        timer.setFontScale(24f / 28f);
+        timer.setAlignment(Align.center);
+        timer.setBounds(
+            684f,
+            (HEIGHT + 288f) / 2f - 244f,
+            552f,
+            36f
+        );
+
+        target.addActor(timer);
+        return timer;
+    }
+
+    public void setReconnectionSeconds(long seconds) {
+        String text = seconds < 0
+            ? "Aguardando o servidor..."
+            : "Tempo para reconectar: " + seconds + "s";
+
+        if (reconnectTimer != null) {
+            reconnectTimer.setText(text);
+        }
+
+        if (opponentReconnectTimer != null) {
+            opponentReconnectTimer.setText(text);
+        }
     }
 
     private void buildMessageOverlay(Group target, String heading, String description) {

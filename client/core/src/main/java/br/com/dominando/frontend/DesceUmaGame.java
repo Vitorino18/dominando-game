@@ -25,6 +25,7 @@ import br.com.dominando.grpc.EstadoJogoResponse;
 import br.com.dominando.grpc.LadoJogada;
 import br.com.dominando.grpc.TipoPetiscoMensagem;
 import br.com.dominando.grpc.FasePartidaMensagem;
+import br.com.dominando.grpc.MotivoEncerramentoMensagem;
 
 import io.grpc.Status;
 
@@ -64,6 +65,7 @@ public class DesceUmaGame extends Game {
     private float tempoVerificacaoConexao;
     private boolean verificacaoConexaoEmAndamento;
     private boolean conexaoInterrompida;
+    private boolean heartbeatConfirmado;
 
     private int versaoSessao;
 
@@ -97,6 +99,7 @@ public class DesceUmaGame extends Game {
         acompanhandoJogo = false;
         ultimoEstadoJogo = null;
         partidaIniciada = false;
+        heartbeatConfirmado = false;
 
         if (pairingScreen == null) {
             pairingScreen = new PairingScreen(() -> Gdx.app.postRunnable(this::showOpening), clienteJogo, this::showWaiting);
@@ -110,6 +113,7 @@ public class DesceUmaGame extends Game {
             || !salaPodeIniciar
             || iniciandoPartida
             || partidaIniciada
+            || !heartbeatConfirmado
             || getScreen() != waitingScreen) {
             return;
         }
@@ -168,83 +172,132 @@ public class DesceUmaGame extends Game {
     }
 
     private void verificarConexaoPartida() {
-        if (!partidaIniciada
-            || matchScreen == null
-            || getScreen() != matchScreen
+        if (!emFluxoPartida()
+            || codigoSala == null
+            || tokenJogador == null
             || !audioInForeground
             || falhaStreamingDefinitiva
-            || verificacaoConexaoEmAndamento
-            || ultimoEstadoJogo == null
-            || ultimoEstadoJogo.getCompeticaoEncerrada()) {
+            || (ultimoEstadoJogo != null
+            && ultimoEstadoJogo.getCompeticaoEncerrada())) {
             return;
         }
 
         tempoVerificacaoConexao -= Gdx.graphics.getDeltaTime();
 
-        if (tempoVerificacaoConexao > 0f) {
+        if (verificacaoConexaoEmAndamento
+            || tempoVerificacaoConexao > 0f) {
             return;
         }
 
         verificacaoConexaoEmAndamento = true;
+        tempoVerificacaoConexao = 2f;
 
         int sessao = versaoSessao;
-        MatchScreen tela = matchScreen;
-        EstadoJogoResponse estadoAoConsultar = ultimoEstadoJogo;
 
-        clienteJogo.consultarEstadoJogo(codigoSala, tokenJogador, resposta -> {
-                if (sessao != versaoSessao || matchScreen != tela) {
+        clienteJogo.heartbeat(
+            codigoSala,
+            tokenJogador,
+            resposta -> {
+                if (sessao != versaoSessao || !emFluxoPartida()) {
                     return;
                 }
 
                 verificacaoConexaoEmAndamento = false;
-                tempoVerificacaoConexao = 3f;
 
-                if (falhaStreamingDefinitiva || ultimoEstadoJogo.getCompeticaoEncerrada()) {
+                if (falhaStreamingDefinitiva
+                    || (ultimoEstadoJogo != null
+                    && ultimoEstadoJogo.getCompeticaoEncerrada())) {
                     return;
                 }
 
-                if (conexaoInterrompida) {
-                    conexaoInterrompida = false;
+                if (!resposta.getRecebido()) {
+                    tratarFalhaHeartbeat(
+                        Status.UNAVAILABLE
+                            .withDescription("Heartbeat não confirmado.")
+                            .asRuntimeException()
+                    );
+                    return;
+                }
 
-                    tela.setOnlineConnectionMessage("Sincronizando...");
+                heartbeatConfirmado = true;
 
+                boolean precisaSincronizar = conexaoInterrompida;
+                conexaoInterrompida = false;
+
+                if (precisaSincronizar && partidaIniciada) {
                     clienteJogo.pararAcompanhamento();
                     acompanhandoJogo = false;
                     tempoReconexaoStreaming = 0f;
+
+                    if (matchScreen != null) {
+                        matchScreen.setOnlineConnectionMessage(
+                            "Sincronizando..."
+                        );
+                    }
                 }
             },
             erro -> {
-                if (sessao != versaoSessao || matchScreen != tela) {
+                if (sessao != versaoSessao || !emFluxoPartida()) {
                     return;
                 }
 
                 verificacaoConexaoEmAndamento = false;
-                tempoVerificacaoConexao = 3f;
-
-                if (falhaStreamingDefinitiva || ultimoEstadoJogo.getCompeticaoEncerrada() || ultimoEstadoJogo != estadoAoConsultar) {
-                    return;
-                }
-
-                Status.Code codigo = Status.fromThrowable(erro).getCode();
-                boolean temporario = codigo == Status.Code.UNAVAILABLE || codigo == Status.Code.DEADLINE_EXCEEDED || codigo == Status.Code.CANCELLED;
-
-                if (temporario) {
-                    conexaoInterrompida = true;
-                    tela.setOnlineConnectionMessage("Reconectando...");
-                } else {
-                    falhaStreamingDefinitiva = true;
-                    clienteJogo.pararAcompanhamento();
-                    acompanhandoJogo = false;
-                    tela.setOnlineConnectionMessage("Mesa indisponível. Volte.");
-                }
+                tratarFalhaHeartbeat(erro);
             }
         );
     }
 
+    private void tratarFalhaHeartbeat(Throwable erro) {
+        if (falhaStreamingDefinitiva
+            || (ultimoEstadoJogo != null
+            && ultimoEstadoJogo.getCompeticaoEncerrada())) {
+            return;
+        }
+
+        heartbeatConfirmado = false;
+
+        clienteJogo.pararAcompanhamento();
+        acompanhandoJogo = false;
+        tempoReconexaoStreaming = 0f;
+
+        Status.Code codigo = Status.fromThrowable(erro).getCode();
+
+        boolean temporario =
+            codigo == Status.Code.UNAVAILABLE
+                || codigo == Status.Code.DEADLINE_EXCEEDED
+                || codigo == Status.Code.CANCELLED
+                || codigo == Status.Code.RESOURCE_EXHAUSTED;
+
+        conexaoInterrompida = temporario;
+        falhaStreamingDefinitiva = !temporario;
+
+        if (matchScreen != null) {
+            matchScreen.setOnlineConnectionMessage(
+                temporario
+                    ? "Reconectando..."
+                    : "Mesa indisponível. Volte."
+            );
+        } else if (waitingScreen != null) {
+            salaPodeIniciar = false;
+            waitingScreen.atualizarInicio(false, false);
+            waitingScreen.atualizarStatus(
+                temporario
+                    ? "Conexão interrompida.\nTentando reconectar..."
+                    : "Mesa indisponível.\nVolte e conecte novamente."
+            );
+
+            if (!temporario) {
+                consultaSalaSuspensa = true;
+            }
+        }
+
+        Gdx.app.log("Rede", "Falha no heartbeat: " + codigo);
+    }
+
     private void atualizarStreaming() {
-        if (!partidaIniciada
-            || waitingScreen == null
+        if (waitingScreen == null
             || !emFluxoPartida()
+            || !heartbeatConfirmado
             || acompanhandoJogo
             || falhaStreamingDefinitiva) {
             return;
@@ -262,16 +315,19 @@ public class DesceUmaGame extends Game {
         }
 
         acompanhandoJogo = true;
-        iniciandoPartida = false;
-        salaPodeIniciar = false;
-        int sessao = versaoSessao;
 
+        int sessao = versaoSessao;
         WaitingScreen telaAcompanhada = waitingScreen;
 
-        telaAcompanhada.atualizarInicio(false, false);
-        telaAcompanhada.atualizarStatus(
-            "Recebendo estado da partida..."
-        );
+        if (partidaIniciada) {
+            iniciandoPartida = false;
+            salaPodeIniciar = false;
+
+            telaAcompanhada.atualizarInicio(false, false);
+            telaAcompanhada.atualizarStatus(
+                "Recebendo estado da partida..."
+            );
+        }
 
         clienteJogo.acompanharJogo(
             codigoSala,
@@ -281,14 +337,23 @@ public class DesceUmaGame extends Game {
                     return;
                 }
 
+                partidaIniciada = true;
+                iniciandoPartida = false;
+                salaPodeIniciar = false;
+
                 conexaoInterrompida = false;
                 ultimoEstadoJogo = estado;
 
                 if (matchScreen == null) {
                     if (estado.getCompeticaoEncerrada()) {
+                        boolean porDesconexao =
+                            estado.getMotivoEncerramento()
+                                == MotivoEncerramentoMensagem.DESCONEXAO;
+
                         telaAcompanhada.atualizarStatus(
-                            "Partida encerrada.\nCampeão: "
-                                + estado.getCampeao()
+                            porDesconexao
+                                ? "Partida encerrada por desconexão.\nCrie uma nova mesa."
+                                : "Partida encerrada.\nCampeão: " + estado.getCampeao()
                         );
                     } else {
                         showMatchIntro();
@@ -364,6 +429,7 @@ public class DesceUmaGame extends Game {
         salaPodeIniciar = false;
         iniciandoPartida = false;
         partidaIniciada = false;
+        heartbeatConfirmado = false;
 
         WaitingScreen previousWaiting = waitingScreen;
 
@@ -821,6 +887,9 @@ public class DesceUmaGame extends Game {
     public void resume() {
         super.resume();
         setAudioInForeground(true);
+
+        heartbeatConfirmado = false;
+        tempoVerificacaoConexao = 0f;
     }
 
     private void updateMenuMusic() {
