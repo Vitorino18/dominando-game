@@ -74,7 +74,7 @@ public class DesceUmaGame extends Game {
     public void create() {
         gameSettings = new GameSettings();
         GameAudio.init(gameSettings);
-        clienteJogo = new ClienteJogo("192.168.100.57", 50051);
+        clienteJogo = new ClienteJogo("overtime-cinema-untidy.ngrok-free.dev", 443, true);
         uiClickSound = GameAudio.newSound(Gdx.files.internal("audio/clique-botao.wav"));
         menuMusic = Gdx.audio.newMusic(Gdx.files.internal("audio/samba-menu-loop.ogg"));
         menuMusic.setLooping(true);

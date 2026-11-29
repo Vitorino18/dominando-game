@@ -48,7 +48,20 @@ public final class ClienteJogo implements Disposable {
     }
 
     public ClienteJogo(String host, int porta) {
-        channel = OkHttpChannelBuilder.forAddress(host, porta).usePlaintext().build();
+        this(host, porta, false);
+    }
+
+    public ClienteJogo(String host, int porta, boolean usarTls) {
+        OkHttpChannelBuilder builder =
+            OkHttpChannelBuilder.forAddress(host, porta);
+
+        if (usarTls) {
+            builder.useTransportSecurity();
+        } else {
+            builder.usePlaintext();
+        }
+
+        channel = builder.build();
         stub = DesceUmaServiceGrpc.newStub(channel);
     }
 
