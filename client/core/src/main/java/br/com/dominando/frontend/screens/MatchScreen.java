@@ -292,7 +292,7 @@ public class MatchScreen extends ScreenAdapter {
         return online
             && onlineState != null
             && entranceFinished
-            && onlineConnectionMessage == null
+            && !conexaoOnlineInterrompida()
             && !onlineShowingResult
             && !onlineFinalShown
             && !movingStone
@@ -544,7 +544,7 @@ public class MatchScreen extends ScreenAdapter {
             || onlineState.getFase() != FasePartidaMensagem.LOJA_PETISCOS
             || onlineState.getJaCompreiNestaLoja()
             || onlinePendingPurchaseRound != -1
-            || onlineConnectionMessage != null
+            || conexaoOnlineInterrompida()
             || tempoLojaOnlineRestante() <= 0f
             || onComprarPetiscoOnline == null) {
 
@@ -607,9 +607,7 @@ public class MatchScreen extends ScreenAdapter {
                         onlineState.getPetiscosLojaList()
                     );
 
-                    intervalView.setReconnecting(
-                        onlineConnectionMessage != null
-                    );
+                    intervalView.setReconnecting(false);
 
                     intervalView.toFront();
                 });
@@ -636,9 +634,7 @@ public class MatchScreen extends ScreenAdapter {
                 );
             }
 
-            intervalView.setReconnecting(
-                onlineConnectionMessage != null
-            );
+            intervalView.setReconnecting(false);
 
             return;
         }
@@ -1647,15 +1643,35 @@ public class MatchScreen extends ScreenAdapter {
     }
 
     private void atualizarControlesOnline() {
+        if (conexaoOnlineInterrompida()) {
+            onlineHandsView.setSelectionEnabled(false);
+            cavaView.setTouchable(Touchable.disabled);
+            passButton.setAvailable(false);
+            snackActionView.setButtonEnabled(false);
+
+            leftEndPreview.setVisible(false);
+            rightEndPreview.setVisible(false);
+
+            playerInfoView.setActiveTurn(false);
+            opponentInfoView.setActiveTurn(false);
+            return;
+        }
+
         boolean comprar = podeComprarOnline();
         boolean passar = podePassarOnline();
 
-        cavaView.setTouchable(comprar ? Touchable.enabled : Touchable.disabled);
+        cavaView.setTouchable(
+            comprar ? Touchable.enabled : Touchable.disabled
+        );
 
         passButton.setAvailable(passar);
 
         if (canSelectOnline() && onlineActionMessage == null) {
-            playerInfoView.setTurnPrompt(passar ? "Bata duas vezes" : comprar ? "Toque na cava" : "Sua Vez");
+            playerInfoView.setTurnPrompt(
+                passar ? "Bata duas vezes"
+                    : comprar ? "Toque na cava"
+                    : "Sua Vez"
+            );
         }
     }
 
@@ -1683,7 +1699,7 @@ public class MatchScreen extends ScreenAdapter {
     private boolean canSelectOnline() {
         return online
             && entranceFinished
-            && onlineConnectionMessage == null
+            && !conexaoOnlineInterrompida()
             && onlineState != null
             && !onlineState.getCompeticaoEncerrada()
             && onlineState.getFase() == FasePartidaMensagem.EM_ANDAMENTO
@@ -1856,6 +1872,62 @@ public class MatchScreen extends ScreenAdapter {
         return maiorBucha < 0
             || (peca.getLadoA() == maiorBucha
             && peca.getLadoB() == maiorBucha);
+    }
+
+    private boolean adversarioDesconectadoOnline() {
+        if (!online || onlineState == null
+            || onlineState.getCompeticaoEncerrada()) {
+            return false;
+        }
+
+        for (JogadorMensagem jogador : onlineState.getJogadoresList()) {
+            if (!onlinePlayerName.equals(jogador.getNome())
+                && !jogador.getConectado()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private boolean conexaoOnlineInterrompida() {
+        return online
+            && (onlineConnectionMessage != null
+            || adversarioDesconectadoOnline());
+    }
+
+    private void atualizarAvisoConexaoOnline() {
+        if (!online) {
+            return;
+        }
+
+        boolean encerrada = onlineFinalShown
+            || (onlineState != null
+            && onlineState.getCompeticaoEncerrada());
+
+        boolean recuperandoMinhaConexao =
+            "Reconectando...".equals(onlineConnectionMessage)
+                || "Sincronizando...".equals(onlineConnectionMessage);
+
+        boolean aguardandoAdversario =
+            onlineConnectionMessage == null
+                && adversarioDesconectadoOnline();
+
+        if (!encerrada
+            && (recuperandoMinhaConexao || aguardandoAdversario)) {
+
+            suppressImpactAfterReconnect = true;
+            matchSettings.openReconnection(stage, aguardandoAdversario);
+            return;
+        }
+
+        if (matchSettings.isReconnectionOpen()) {
+            matchSettings.closeReconnection();
+
+            if (onlineState != null && !encerrada) {
+                aplicarEstadoOnline(onlineState);
+            }
+        }
     }
 
     public void setOnlineConnectionMessage(String mensagem) {
@@ -4058,6 +4130,7 @@ public class MatchScreen extends ScreenAdapter {
         atualizarPreparacaoOnline();
         refreshOnlinePreviews();
         atualizarControlesOnline();
+        atualizarAvisoConexaoOnline();
 
         tableImpact.draw(stage, tableImage, tilesLayer, dt, isTableAmbienceAllowed());
     }

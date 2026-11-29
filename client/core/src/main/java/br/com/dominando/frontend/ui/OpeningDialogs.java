@@ -322,11 +322,19 @@ public class OpeningDialogs implements Disposable {
     }
 
     private void buildReconnectionOverlays() {
-        buildMessageOverlay(reconnectOverlay, "RECONECTANDO...",
-            "Estamos tentando recuperar sua conexão com a mesa.", 224);
+        buildMessageOverlay(
+            reconnectOverlay,
+            "RECONECTANDO...",
+            "Estamos tentando recuperar sua conexão com a mesa.",
+            224
+        );
 
-        buildMessageOverlay(opponentReconnectOverlay, "AGUARDANDO ADVERSÁRIO",
-            "O adversário perdeu a conexão.\nA partida continua quando ele voltar.", 224);
+        buildMessageOverlay(
+            opponentReconnectOverlay,
+            "AGUARDANDO ADVERSÁRIO",
+            "O adversário perdeu a conexão.\nAguardando ele reconectar à mesa.",
+            224
+        );
     }
 
     private void buildMessageOverlay(Group target, String heading, String description) {
@@ -411,11 +419,23 @@ public class OpeningDialogs implements Disposable {
     }
 
     public void openReconnection(Stage stage, boolean waitingForOpponent) {
+        Group target = waitingForOpponent
+            ? opponentReconnectOverlay
+            : reconnectOverlay;
+
+        if (target.getStage() == stage) {
+            target.toFront();
+            return;
+        }
+
         close();
+
         stage.cancelTouchFocus();
         stage.setKeyboardFocus(null);
         stage.setScrollFocus(null);
-        stage.addActor(waitingForOpponent ? opponentReconnectOverlay : reconnectOverlay);
+
+        stage.addActor(target);
+        target.toFront();
     }
 
     public boolean isReconnectionOpen() {
