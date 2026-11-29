@@ -21,11 +21,36 @@ public class AndroidLauncher extends AndroidApplication {
             new AndroidApplicationConfiguration();
 
         configuration.useImmersiveMode = true;
-        initialize(new DesceUmaGame(), configuration);
+        DesceUmaGame jogo = new DesceUmaGame();
+        initialize(jogo, configuration);
+        aguardarPrimeiroQuadro(jogo);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             notificationGuard = new GameNotificationGuard(this);
         }
+    }
+
+    private void aguardarPrimeiroQuadro(DesceUmaGame jogo) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return;
+        }
+
+        getSplashScreen().setOnExitAnimationListener(splash -> {
+            splash.postOnAnimation(new Runnable() {
+                @Override
+                public void run() {
+                    if (jogo.isPrimeiroQuadroPronto()
+                        || isFinishing()
+                        || isDestroyed()) {
+
+                        splash.remove();
+                        return;
+                    }
+
+                    splash.postOnAnimation(this);
+                }
+            });
+        });
     }
 
     @Override

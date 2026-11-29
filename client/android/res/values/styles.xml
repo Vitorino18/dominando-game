@@ -1,5 +1,8 @@
 <resources>
-    <style name="GdxTheme" parent="android:Theme.Material.Light.NoActionBar.Fullscreen">
-        <item name="android:colorBackground">@color/background</item>
-    </style>
+<style name="GdxTheme"
+    parent="android:Theme.Material.Light.NoActionBar.Fullscreen">
+
+    <item name="android:colorBackground">@color/background</item>
+    <item name="android:windowBackground">@color/background</item>
+</style>
 </resources>

@@ -19,6 +19,7 @@ import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.actions.Actions;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.utils.Align;
+import com.badlogic.gdx.math.Interpolation;
 
 import br.com.dominando.frontend.ui.OpeningButtons;
 
@@ -41,6 +42,7 @@ public class OpeningScreen extends ScreenAdapter {
     private final Actor enterButton;
     private final Actor settingsButton;
     private boolean simulateConnectionFailure = false;
+    private boolean aberturaAnimada;
 
     public OpeningScreen(Runnable onEnter) {
         stage = new Stage(new ExtendViewport(WIDTH, HEIGHT));
@@ -151,6 +153,40 @@ public class OpeningScreen extends ScreenAdapter {
     @Override
     public void show() {
         Gdx.input.setInputProcessor(stage);
+
+        if (!aberturaAnimada) {
+            aberturaAnimada = true;
+            animarAbertura();
+        }
+    }
+
+    private void animarAbertura() {
+        backgroundImage.getColor().a = 0f;
+        backgroundImage.addAction(
+            Actions.fadeIn(0.45f, Interpolation.smooth)
+        );
+
+        enterButton.getColor().a = 0f;
+        enterButton.setY(enterButton.getY() - 30f);
+        enterButton.setTouchable(Touchable.disabled);
+
+        enterButton.addAction(Actions.sequence(
+            Actions.delay(0.20f),
+            Actions.parallel(
+                Actions.fadeIn(0.35f, Interpolation.smooth),
+                Actions.moveBy(0f, 30f, 0.35f, Interpolation.pow2Out)
+            ),
+            Actions.touchable(Touchable.enabled)
+        ));
+
+        settingsButton.getColor().a = 0f;
+        settingsButton.setTouchable(Touchable.disabled);
+
+        settingsButton.addAction(Actions.sequence(
+            Actions.delay(0.30f),
+            Actions.fadeIn(0.25f, Interpolation.smooth),
+            Actions.touchable(Touchable.enabled)
+        ));
     }
 
     @Override

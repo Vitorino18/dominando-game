@@ -8,7 +8,8 @@
   <application
       android:allowBackup="true"
       android:fullBackupContent="true"
-      android:icon="@drawable/ic_launcher"
+      android:icon="@mipmap/ic_desce_uma"
+      android:roundIcon="@mipmap/ic_desce_uma_round"
       android:isGame="true"
       android:appCategory="game"
       android:label="@string/app_name"

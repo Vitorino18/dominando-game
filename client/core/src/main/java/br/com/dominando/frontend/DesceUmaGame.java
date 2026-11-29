@@ -69,6 +69,11 @@ public class DesceUmaGame extends Game {
 
     private TableAmbience tableAmbience;
 
+    private volatile boolean primeiroQuadroPronto;
+
+    public boolean isPrimeiroQuadroPronto() {
+        return primeiroQuadroPronto;
+    }
 
     @Override
     public void create() {
@@ -788,6 +793,7 @@ public class DesceUmaGame extends Game {
                 && matchScreen.isTableAmbienceAllowed();
 
         tableAmbience.update(Gdx.graphics.getDeltaTime(), mesaAtiva);
+        primeiroQuadroPronto = true;
     }
 
     private boolean audioInForeground = true;

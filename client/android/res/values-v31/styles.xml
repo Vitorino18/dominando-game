@@ -1,0 +1,12 @@
+<resources>
+    <style name="GdxTheme"
+        parent="android:Theme.Material.Light.NoActionBar.Fullscreen">
+
+        <item name="android:colorBackground">@color/background</item>
+        <item name="android:windowBackground">@color/background</item>
+
+        <item name="android:windowSplashScreenBackground">@color/background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_desce_uma_foreground</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
+    </style>
+</resources>
