@@ -1,16 +1,14 @@
-
 package br.com.dominando.server;
 
 import br.com.dominando.grpc.EstadoJogoResponse;
 import io.grpc.stub.ServerCallStreamObserver;
 import io.grpc.stub.StreamObserver;
+import io.grpc.Status;
 
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
-import io.grpc.Status;
 
 public class AssinaturaJogo {
-
     private final String token;
     private final StreamObserver<EstadoJogoResponse> observer;
     private final Executor executor;
@@ -35,16 +33,13 @@ public class AssinaturaJogo {
             if (!ativa.get()) {
                 return;
             }
-
             pendente = estado;
 
             if (enviando) {
                 return;
             }
-
             enviando = true;
         }
-
         try {
             executor.execute(this::processarEnvios);
         } catch (RuntimeException e) {
@@ -65,10 +60,8 @@ public class AssinaturaJogo {
                     return;
                 }
             }
-
             try {
                 synchronized (bloqueioObserver) {
-
                     if (!ativa.get()) {
                         return;
                     }
@@ -81,36 +74,55 @@ public class AssinaturaJogo {
         }
     }
 
-    // encerra a assinatura apenas uma vez //
-    public void encerrar() {
-        if (ativa.compareAndSet(true, false)) {
-            synchronized (this) {
-                pendente = null;
-            }
-
-            remover.run();
-
-            System.out.println("[STREAM] Assinatura encerrada");
+    private boolean desativar() {
+        if (!ativa.compareAndSet(true, false)) {
+            return false;
         }
+
+        synchronized (this) {
+            pendente = null;
+            enviando = false;
+        }
+
+        return true;
+    }
+
+    public void encerrar() {
+        if (!desativar()) {
+            return;
+        }
+
+        remover.run();
+        System.out.println("[STREAM] Assinatura encerrada.");
     }
 
     public void encerrarPeloServidor() {
-        if (!ativa.compareAndSet(true, false)) {
+        encerrarComStatus(Status.NOT_FOUND.withDescription("A sala foi encerrada pelo servidor."));
+    }
+
+    public void encerrarPorHeartbeatExpirado() {
+        encerrarComStatus(Status.UNAVAILABLE.withDescription("HEARTBEAT_EXPIRADO"));
+    }
+
+    private void encerrarComStatus(Status status) {
+        if (!desativar()) {
             return;
         }
-        synchronized (this) {
-            pendente = null;
-        }
+
+        remover.run();
 
         try {
-            synchronized (bloqueioObserver) {
-                observer.onError(Status.NOT_FOUND.withDescription("A sala foi encerrada pelo servidor.").asRuntimeException());
-            }
+            executor.execute(() -> {
+                try {
+                    synchronized (bloqueioObserver) {
+                        observer.onError(status.asRuntimeException());
+                    }
+                } catch (RuntimeException e) {
+                    System.out.println("[STREAM] Cliente já desconectado.");
+                }
+            });
         } catch (RuntimeException e) {
-            System.out.println("[STREAM] Cliente já desconectado.");
-        } finally {
-            remover.run();
-            System.out.println("[STREAM] Assinatura encerrada pelo servidor.");
+            System.out.println("[STREAM] Não foi possível enviar o encerramento.");
         }
     }
 
@@ -119,7 +131,6 @@ public class AssinaturaJogo {
             servidor.setOnCancelHandler(this::encerrar);
         }
     }
-
 
     public String getToken() {
         return token;

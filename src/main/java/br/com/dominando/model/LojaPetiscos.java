@@ -9,11 +9,16 @@ public class LojaPetiscos {
     private int rodadaEncerrada;
     private long prazoNanos;
 
+    private boolean pausada;
+    private long tempoRestantePausadoNanos;
+
     public LojaPetiscos() {
         this.aberta = false;
         this.numeroLoja = 0;
         this.rodadaEncerrada = 0;
         this.prazoNanos = 0;
+        this.pausada = false;
+        this.tempoRestantePausadoNanos = 0;
     }
 
     public void abrir(int rodadaEncerrada) {
@@ -25,16 +30,41 @@ public class LojaPetiscos {
         }
 
         this.rodadaEncerrada = rodadaEncerrada;
+
         numeroLoja++;
         aberta = true;
+        pausada = false;
+        tempoRestantePausadoNanos = 0;
         prazoNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(DURACAO_SEGUNDOS);
     }
 
     public void fechar() {
         aberta = false;
         prazoNanos = 0;
+        pausada = false;
+        tempoRestantePausadoNanos = 0;
     }
 
+
+    public void pausar() {
+        if (!aberta || pausada) {
+            return;
+        }
+        tempoRestantePausadoNanos = Math.max(0, prazoNanos - System.nanoTime());
+        pausada = true;
+    }
+    public void retomar() {
+        if (!aberta || !pausada) {
+            return;
+        }
+        prazoNanos = System.nanoTime() + tempoRestantePausadoNanos;
+        pausada = false;
+        tempoRestantePausadoNanos = 0;
+    }
+
+    public boolean isPausada() {
+        return pausada;
+    }
     public boolean isAberta() {
         return aberta && !tempoExpirado();
     }
@@ -43,11 +73,17 @@ public class LojaPetiscos {
         return aberta && System.nanoTime() - prazoNanos >= 0;
     }
 
-    public long getTempoRestanteSegundos() {
-        if (!isAberta()) {
+    public long getTempoRestanteNanos() {
+        if (!aberta) {
             return 0;
         }
-        long restante = Math.max(0, prazoNanos - System.nanoTime());
+        if (pausada) {
+            return tempoRestantePausadoNanos;
+        }
+        return Math.max(0, prazoNanos - System.nanoTime());
+    }
+    public long getTempoRestanteSegundos() {
+        long restante = getTempoRestanteNanos();
         return (restante + 999_999_999L) / 1_000_000_000L;
     }
 

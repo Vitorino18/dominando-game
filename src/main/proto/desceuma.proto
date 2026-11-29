@@ -45,6 +45,9 @@ service DesceUmaService {
   rpc ConfirmarPreparacao (AcaoSimplesRequest)
       returns (ConfirmarPreparacaoResponse);
 
+  rpc Heartbeat (AcaoSimplesRequest)
+      returns (HeartbeatResponse);
+
 }
 
 // Criar uma sala //
@@ -164,6 +167,13 @@ message EstadoJogoResponse {
   bool posso_utilizar_petisco = 14;
   bool ja_comprei_nesta_loja = 15;
   bool estou_preparado = 16;
+
+  // Controle de desconexão //
+  bool partida_pausada = 17;
+  repeated string jogadores_desconectados = 18;
+  int64 tempo_reconexao_restante_segundos = 19;
+  MotivoEncerramentoMensagem motivo_encerramento = 20;
+
 }
 
 message ComprarPetiscoRequest {
@@ -200,6 +210,10 @@ message PetiscoLojaMensagem {
   string motivo_indisponibilidade = 6;
 }
 
+message HeartbeatResponse {
+  bool recebido = 1;
+}
+
 
 enum TipoPetiscoMensagem {
   PETISCO_NAO_INFORMADO = 0;
@@ -214,6 +228,12 @@ enum FasePartidaMensagem {
   LOJA_PETISCOS = 2;
   PREPARACAO_RODADA = 3;
   ENCERRADA = 4;
+}
+
+enum MotivoEncerramentoMensagem {
+  MOTIVO_NAO_INFORMADO = 0;
+  VITORIA_NORMAL = 1;
+  DESCONEXAO = 2;
 }
 
 

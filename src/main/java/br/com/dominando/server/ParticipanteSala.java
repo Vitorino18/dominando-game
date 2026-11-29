@@ -1,17 +1,19 @@
 package br.com.dominando.server;
-import java.util.Stack;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 public class ParticipanteSala {
     private final String nome;
     private final String token;
     private final boolean criador;
     private final LimitadorRequisicoes limitador = new LimitadorRequisicoes(ConfiguracaoServidor.MAX_REQUISICOES_POR_SEGUNDO);
+    private volatile long ultimoHeartbeatNanos;
 
     public ParticipanteSala(String nome, boolean criador) {
         this.nome = nome;
         this.criador = criador;
         this.token = UUID.randomUUID().toString();
+        registrarHeartbeat();
     }
 
     public static String validarNome(String nome) {
@@ -32,6 +34,18 @@ public class ParticipanteSala {
     public boolean permitirRequisicao() {
         return limitador.permitirRequisicao();
     }
+
+    public void registrarHeartbeat() {
+        ultimoHeartbeatNanos = System.nanoTime();
+    }
+
+    public boolean heartbeatExpirado() {
+        long tempoDecorrido = System.nanoTime() - ultimoHeartbeatNanos;
+        long tempoLimite = TimeUnit.SECONDS.toNanos(ConfiguracaoServidor.TEMPO_LIMITE_HEARTBEAT_SEGUNDOS);
+        return tempoDecorrido >= tempoLimite;
+    }
+
+
 
     public String getNome() {
         return nome;

@@ -3,8 +3,6 @@ package br.com.dominando.model;
 import java.util.List;
 import java.util.ArrayList;
 import br.com.dominando.service.*;
-import br.com.dominando.model.*;
-import br.com.dominando.service.PetiscoService;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -21,63 +19,153 @@ public class PartidaGeral {
     private int numeroRodada;
     private FasePartida fase;
 
-    // Controle da loja de petiscos //
     private final LojaPetiscos lojaPetiscos;
     private final LojaPetiscosService lojaPetiscosService;
 
     private final PetiscoService petiscoService = new PetiscoService();
+
     private final Set<Jogador> jogadoresPreparados = new HashSet<>();
 
     private long prazoPreparacaoNanos;
 
-    // quantidades de tampinha total para vencer //
+    // Controle da pausa e encerramento //
+
+    private boolean pausada;
+    private long tempoPreparacaoPausadoNanos;
+    private MotivoEncerramento motivoEncerramento;
+
+
     private static final int LIMITE_VITORIAS = 5;
+
     public static final int DURACAO_PREPARACAO_SEGUNDOS = 15;
 
     public PartidaGeral(List<String> nomesJogadores) {
         if (nomesJogadores == null) {
             throw new IllegalArgumentException("A lista de jogadores não pode ser nula.");
         }
+
         if (nomesJogadores.size() < 2 || nomesJogadores.size() > 4) {
             throw new IllegalArgumentException("A competição deve ter entre 2 e 4 jogadores.");
         }
+
         this.jogadores = new ArrayList<>();
 
         for (String nome : nomesJogadores) {
+
             if (nome == null || nome.isBlank()) {
                 throw new IllegalArgumentException("O nome do jogador não pode ser vazio.");
             }
+
             jogadores.add(new Jogador(nome));
         }
 
         this.numeroRodada = 1;
         this.fase = FasePartida.NAO_INICIADA;
+
         this.lojaPetiscos = new LojaPetiscos();
+
         this.lojaPetiscosService = new LojaPetiscosService(lojaPetiscos);
+
+        this.pausada = false;
+        this.tempoPreparacaoPausadoNanos = 0;
+
+        this.motivoEncerramento = MotivoEncerramento.NAO_ENCERRADA;
     }
 
-    public void inicioCompeticao(){
-        if (partidaAtual != null) {
+    public void inicioCompeticao() {
+
+        if (fase != FasePartida.NAO_INICIADA) {
             throw new IllegalStateException("A competição já foi iniciada.");
         }
+
         iniciarPrimeiraPartida();
     }
 
     private void iniciarPrimeiraPartida() {
+
         partidaAtual = new Partida(jogadores, null);
         partidaAtual.iniciarPartida();
 
-        // Guarda quem foi escolhido pela maior bucha //
         jogadorInicialPartidaAtual = partidaAtual.getJogadorVez();
         fase = FasePartida.EM_ANDAMENTO;
     }
 
+    // Controle da pausa //
+
+    public boolean pausarCompeticao() {
+        if (pausada || competicaoEncerrada() || fase == FasePartida.NAO_INICIADA) {
+            return false;
+        }
+
+        if (fase == FasePartida.LOJA_PETISCOS) {
+            lojaPetiscos.pausar();
+
+        } else if (fase == FasePartida.PREPARACAO_RODADA) {
+            tempoPreparacaoPausadoNanos = Math.max(0, prazoPreparacaoNanos - System.nanoTime());
+        }
+
+        pausada = true;
+        System.out.println("[COMPETIÇÃO] Pausada.");
+        return true;
+    }
+
+    public boolean retomarCompeticao() {
+        if (!pausada || competicaoEncerrada()) {
+            return false;
+        }
+
+        if (fase == FasePartida.LOJA_PETISCOS) {
+            lojaPetiscos.retomar();
+        } else if (fase == FasePartida.PREPARACAO_RODADA) {
+            prazoPreparacaoNanos = System.nanoTime() + tempoPreparacaoPausadoNanos;
+        }
+
+        pausada = false;
+        tempoPreparacaoPausadoNanos = 0;
+
+        System.out.println("[COMPETIÇÃO] Retomada.");
+        return true;
+    }
+
+    public boolean encerrarPorDesconexao() {
+        if (competicaoEncerrada() || fase == FasePartida.NAO_INICIADA || !pausada) {
+            return false;
+        }
+
+        lojaPetiscos.fechar();
+
+        prazoPreparacaoNanos = 0;
+        tempoPreparacaoPausadoNanos = 0;
+
+        jogadoresPreparados.clear();
+
+        pausada = false;
+        campeao = null;
+        partidaAtual = null;
+
+        motivoEncerramento = MotivoEncerramento.DESCONEXAO;
+
+        fase = FasePartida.ENCERRADA;
+
+        System.out.println("[COMPETIÇÃO] Encerrada por desconexão.");
+        return true;
+    }
+
+    public boolean isPausada() {
+        return pausada;
+    }
+
+    public MotivoEncerramento getMotivoEncerramento() {
+        return motivoEncerramento;
+    }
+
+    // Controle das rodadas //
+
     public void verificarFimPartida() {
-        if (campeao != null || partidaAtual == null) {
+        if (pausada || competicaoEncerrada() || partidaAtual == null || fase != FasePartida.EM_ANDAMENTO) {
             return;
         }
 
-        // Verifica se alguém esvaziou a mão //
         if (partidaAtual.terminouRodada()) {
             Jogador vencedor = partidaAtual.getVencedor();
             finalizarPartida(vencedor);
@@ -87,42 +175,34 @@ public class PartidaGeral {
         // Verifica se a partida ficou travada //
         if (partidaAtual.rodadaTravada()) {
             List<Jogador> vencedores = partidaAtual.getVencedorRodadaTravada();
-
-            // Mais de um jogador com a menor pontuação //
             if (vencedores.size() > 1) {
                 reiniciarPartidaEmpatada();
                 return;
             }
-
             finalizarPartida(vencedores.getFirst());
         }
     }
 
-
     private void finalizarPartida(Jogador vencedor) {
-        // Calcula os pontos da partida individual //
         partidaAtual.calcularPontosRodada(vencedor);
-
         vencedor.registrarVitoria();
         vencedorAnterior = vencedor;
-
         expirarPetiscosDaRodada();
 
-        // Verifica se alguém venceu a competição //
         if (vencedor.getVitorias() >= LIMITE_VITORIAS) {
             campeao = vencedor;
             partidaAtual = null;
+
+            motivoEncerramento = MotivoEncerramento.VITORIA_NORMAL;
+
             fase = FasePartida.ENCERRADA;
             return;
         }
 
-        // Abre a loja ao final de uma rodada par //
         if (numeroRodada % 2 == 0) {
             abrirLojaPetiscos();
             return;
         }
-
-        // Rodada ímpar: inicia a próxima normalmente //
         avancarRodada();
     }
 
@@ -132,6 +212,8 @@ public class PartidaGeral {
         }
     }
 
+    // Controle da loja //
+
     private void abrirLojaPetiscos() {
         lojaPetiscos.abrir(numeroRodada);
         fase = FasePartida.LOJA_PETISCOS;
@@ -140,7 +222,7 @@ public class PartidaGeral {
     }
 
     public ResultadoPetiscosLoja comprarPetisco(Jogador jogador, TipoPetiscos tipo) {
-        if (fase != FasePartida.LOJA_PETISCOS) {
+        if (pausada || fase != FasePartida.LOJA_PETISCOS) {
             return ResultadoPetiscosLoja.LOJA_FECHADA;
         }
         if (jogador == null) {
@@ -151,7 +233,7 @@ public class PartidaGeral {
     }
 
     public boolean verificarEncerramentoLoja() {
-        if (fase != FasePartida.LOJA_PETISCOS) {
+        if (pausada || fase != FasePartida.LOJA_PETISCOS) {
             return false;
         }
         if (!lojaPetiscos.tempoExpirado()) {
@@ -161,7 +243,6 @@ public class PartidaGeral {
         lojaPetiscos.fechar();
         System.out.println("[LOJA] Encerrada.");
         avancarRodada();
-
         return true;
     }
 
@@ -182,8 +263,13 @@ public class PartidaGeral {
         prepararRodada();
     }
 
+    // Controle da preparação //
+
     private void prepararRodada() {
         jogadoresPreparados.clear();
+
+        tempoPreparacaoPausadoNanos = 0;
+
         for (Jogador jogador : jogadores) {
             boolean possuiTorresmo = jogador.getInventarioPetiscos().podeUsarPetisco(TipoPetiscos.TORRESMO, numeroRodada);
             if (!possuiTorresmo) {
@@ -192,28 +278,33 @@ public class PartidaGeral {
         }
 
         fase = FasePartida.PREPARACAO_RODADA;
-        prazoPreparacaoNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(DURACAO_PREPARACAO_SEGUNDOS);
 
+        prazoPreparacaoNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(DURACAO_PREPARACAO_SEGUNDOS);
         verificarJogadoresPreparados();
     }
 
     private void verificarJogadoresPreparados() {
-        if (fase != FasePartida.PREPARACAO_RODADA) {
+        if (pausada || fase != FasePartida.PREPARACAO_RODADA) {
             return;
         }
+
         if (jogadoresPreparados.size() == jogadores.size()) {
             fase = FasePartida.EM_ANDAMENTO;
+
+            prazoPreparacaoNanos = 0;
             System.out.println("Rodada " + numeroRodada + " iniciada.");
         }
     }
 
     public boolean confirmarPreparacao(Jogador jogador) {
-        if (fase != FasePartida.PREPARACAO_RODADA) {
+        if (pausada || fase != FasePartida.PREPARACAO_RODADA) {
             return false;
         }
+
         if (jogador == null || !jogadores.contains(jogador)) {
             return false;
         }
+
         if (!jogadoresPreparados.add(jogador)) {
             return false;
         }
@@ -222,13 +313,21 @@ public class PartidaGeral {
         return true;
     }
 
+    // Controle da utilização dos petiscos //
+
     public UsoPetisco utilizarPetisco(Jogador jogador, TipoPetiscos tipo, Integer indicePeca) {
+        if (pausada || competicaoEncerrada()) {
+            return UsoPetisco.resultado(ResultadoUsoPetisco.FASE_INVALIDA);
+        }
+
         if (jogador == null || !jogadores.contains(jogador)) {
             return UsoPetisco.resultado(ResultadoUsoPetisco.JOGADOR_INVALIDO);
         }
+
         if (tipo == TipoPetiscos.TORRESMO && fase == FasePartida.PREPARACAO_RODADA && jogadoresPreparados.contains(jogador)) {
             return UsoPetisco.resultado(ResultadoUsoPetisco.JOGADOR_JA_PREPARADO);
         }
+
         if (preparacaoExpirada()) {
             return UsoPetisco.resultado(ResultadoUsoPetisco.FASE_INVALIDA);
         }
@@ -243,36 +342,55 @@ public class PartidaGeral {
     }
 
     public boolean encerrarPreparacao() {
-        if (fase != FasePartida.PREPARACAO_RODADA) {
+        if (pausada || fase != FasePartida.PREPARACAO_RODADA) {
             return false;
         }
+
         jogadoresPreparados.addAll(jogadores);
         verificarJogadoresPreparados();
-
         return true;
     }
 
-
-
     public boolean preparacaoExpirada() {
-        return fase == FasePartida.PREPARACAO_RODADA && System.nanoTime() - prazoPreparacaoNanos >= 0;
+        return !pausada && fase == FasePartida.PREPARACAO_RODADA && System.nanoTime() - prazoPreparacaoNanos >= 0;
     }
-    public long getTempoPreparacaoRestanteSegundos() {
+
+    public long getTempoPreparacaoRestanteNanos() {
         if (fase != FasePartida.PREPARACAO_RODADA) {
             return 0;
         }
-        long restante = Math.max(0, prazoPreparacaoNanos - System.nanoTime());
+        if (pausada) {
+            return tempoPreparacaoPausadoNanos;
+        }
+        return Math.max(0, prazoPreparacaoNanos - System.nanoTime());
+    }
+
+    public long getTempoPreparacaoRestanteSegundos() {
+        long restante = getTempoPreparacaoRestanteNanos();
+
         return (restante + 999_999_999L) / 1_000_000_000L;
     }
+
+    // Validações //
+
     public boolean podeRealizarJogadas() {
-        return fase == FasePartida.EM_ANDAMENTO;
+        return !pausada && fase == FasePartida.EM_ANDAMENTO;
     }
+
     public boolean isLojaAberta() {
-        return fase == FasePartida.LOJA_PETISCOS && lojaPetiscos.isAberta();
+        return !pausada && fase == FasePartida.LOJA_PETISCOS && lojaPetiscos.isAberta();
     }
+
     public boolean isJogadorPreparado(Jogador jogador) {
         return jogadoresPreparados.contains(jogador);
     }
+
+    public boolean competicaoEncerrada() {
+        return fase == FasePartida.ENCERRADA;
+    }
+
+    // Getters //
+
     public List<Jogador> getJogadores() {
         return List.copyOf(jogadores);
     }
@@ -297,9 +415,4 @@ public class PartidaGeral {
     public LojaPetiscos getLojaPetiscos() {
         return lojaPetiscos;
     }
-    public boolean competicaoEncerrada() {
-        return campeao != null;
-    }
-
-
 }
