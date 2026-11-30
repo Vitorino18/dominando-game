@@ -43,6 +43,8 @@ public class OpeningScreen extends ScreenAdapter {
     private final Actor settingsButton;
     private boolean simulateConnectionFailure = false;
     private boolean aberturaAnimada;
+    private final BitmapFont signatureFont;
+    private final Label signatureLabel;
 
     public OpeningScreen(Runnable onEnter) {
         stage = new Stage(new ExtendViewport(WIDTH, HEIGHT));
@@ -75,6 +77,9 @@ public class OpeningScreen extends ScreenAdapter {
             parameter.minFilter = Texture.TextureFilter.Linear;
             parameter.magFilter = Texture.TextureFilter.Linear;
             loadingFont = generator.generateFont(parameter);
+            parameter.size = 24;
+            parameter.characters += "\u00A9";
+            signatureFont = generator.generateFont(parameter);
         } finally {
             generator.dispose();
         }
@@ -97,6 +102,17 @@ public class OpeningScreen extends ScreenAdapter {
         loadingGroup.setTouchable(Touchable.disabled);
         loadingGroup.setVisible(false);
         stage.addActor(loadingGroup);
+        signatureLabel = new Label(
+            "Desenvolvido por Yago Vieira e Vitor Caldeira\n"
+                + "\u00A9 2026. Todos os direitos reservados.",
+            new Label.LabelStyle(signatureFont, Color.valueOf("F0DCB2"))
+        );
+
+        signatureLabel.setAlignment(Align.right);
+        signatureLabel.setBounds(WIDTH - 820f, 32f, 760f, 64f);
+        signatureLabel.setTouchable(Touchable.disabled);
+
+        stage.addActor(signatureLabel);
     }
 
     private void startLoading(Runnable onEnter) {
@@ -213,6 +229,7 @@ public class OpeningScreen extends ScreenAdapter {
 
         backgroundImage.setBounds((WIDTH - visibleWidth) / 2f, (HEIGHT - visibleHeight) / 2f, visibleWidth, visibleHeight);
         settingsButton.setPosition((WIDTH + visibleWidth) / 2f - 156f, (HEIGHT + visibleHeight) / 2f - 144f);
+        signatureLabel.setPosition((WIDTH + visibleWidth) / 2f - signatureLabel.getWidth() - 60f, (HEIGHT - visibleHeight) / 2f + 32f);
     }
 
     private void resetLoading() {
@@ -247,6 +264,7 @@ public class OpeningScreen extends ScreenAdapter {
         backgroundTexture.dispose();
         logoTexture.dispose();
         loadingFont.dispose();
+        signatureFont.dispose();
         loadingCapTexture.dispose();
     }
 }
