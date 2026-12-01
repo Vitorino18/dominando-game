@@ -90,7 +90,7 @@ public class WaitingScreen extends ScreenAdapter {
         rightBackground = addSolid(green, 960f, 0f, 960f, HEIGHT);
 
         rightTexture = addImage(loadTexture("ui/pairing/textura-verde.png"), 960f, 0f, 960f, HEIGHT);
-        rightTexture.setScaling(Scaling.fill);
+        rightTexture.setScaling(Scaling.stretch);
 
         divider = addSolid(brown, 960f, 0f, 6f, HEIGHT);
 

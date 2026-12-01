@@ -175,7 +175,6 @@ public class DesceUmaGame extends Game {
         if (!emFluxoPartida()
             || codigoSala == null
             || tokenJogador == null
-            || !audioInForeground
             || falhaStreamingDefinitiva
             || (ultimoEstadoJogo != null
             && ultimoEstadoJogo.getCompeticaoEncerrada())) {
