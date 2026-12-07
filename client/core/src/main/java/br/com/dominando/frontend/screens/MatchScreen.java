@@ -988,12 +988,12 @@ public class MatchScreen extends ScreenAdapter {
         hudLayer.addActor(gameHud);
 
         opponentInfoView = new PlayerInfoView(false, "Adversário", 7);
-        opponentInfoView.setPosition(48f, HEIGHT - 48f - PlayerInfoView.TOTAL_HEIGHT);
+        opponentInfoView.setPosition(48f, HEIGHT - 48f - opponentInfoView.getHeight());
 
         gameHud.addActor(opponentInfoView);
 
         playerInfoView = new PlayerInfoView(true, "Você", 7);
-        playerInfoView.setPosition(1544f, HEIGHT - 920f - PlayerInfoView.TOTAL_HEIGHT);
+        playerInfoView.setPosition(WIDTH - 48f - playerInfoView.getWidth(), 48f);
 
         gameHud.addActor(playerInfoView);
 
@@ -1011,11 +1011,8 @@ public class MatchScreen extends ScreenAdapter {
         settingsButton.setBounds(1776f, HEIGHT - 48f - 96f, 96f, 96f);
         settingsButton.addListener(new ClickListener() {
             @Override
-            public void clicked(InputEvent event, float x, float y) {
-                onUiClick.run();
-                matchSettings.open(stage);
-            }
-        });
+            public void clicked(InputEvent event, float x, float y) {onUiClick.run();matchSettings.open(stage);
+            }});
 
         gameHud.addActor(settingsButton);
 
