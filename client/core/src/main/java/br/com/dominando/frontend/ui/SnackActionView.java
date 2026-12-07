@@ -13,6 +13,10 @@ import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
 import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.Pixmap;
+import com.badlogic.gdx.graphics.g2d.BitmapFont;
+import com.badlogic.gdx.graphics.g2d.freetype.FreeTypeFontGenerator;
+import com.badlogic.gdx.scenes.scene2d.ui.Label;
+import com.badlogic.gdx.utils.Scaling;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -30,16 +34,22 @@ public final class SnackActionView extends Group implements Disposable {
     private final Image revealGlow;
     private final Image revealTrack;
     private final Image revealProgress;
-    private final Image base;
+    private static final Color NORMAL_TEXT = Color.valueOf("3f2412");
+    private static final Color USED_TEXT = Color.valueOf("5C5852");
+    private final BitmapFont nameFont;
+    private final Label nameLabel;
+    private final Image separator;
+    private final Actor activationArea;
+    private final Image usedBackground;
 
     public SnackActionView(Runnable onActivate) {
         setTouchable(Touchable.childrenOnly);
         setVisible(false);
 
-        base = new Image(load("base-jogador.png"));
-        base.setBounds(1544f, 48f, 344f, 240f);
-        base.setTouchable(Touchable.disabled);
-        addActor(base);
+        usedBackground = new Image(createUsedBackground());
+        usedBackground.setTouchable(Touchable.disabled);
+        usedBackground.setVisible(false);
+        addActor(usedBackground);
 
         icons.put(Snack.OVO, load("ovo.png"));
         icons.put(Snack.COXINHA, load("coxinha.png"));
@@ -49,15 +59,31 @@ public final class SnackActionView extends Group implements Disposable {
         usedIcons.put(Snack.TORRESMO, load("torresmo-usado.png"));
 
         button = new Image(icons.get(Snack.OVO));
+        button.setName("icone-petisco");
+        button.setScaling(Scaling.fit);
         button.setBounds(1756f, 156f, 120f, 120f);
         button.setTouchable(Touchable.disabled);
-        button.addListener(new ClickListener() {
+        addActor(button);
+
+        activationArea = new Actor();
+        activationArea.setName("barra-petisco");
+        activationArea.setTouchable(Touchable.disabled);
+
+        activationArea.addListener(new ClickListener() {
             @Override
             public void clicked(InputEvent event, float x, float y) {
                 onActivate.run();
             }
         });
-        addActor(button);
+
+        addActor(activationArea);
+
+        nameFont = createNameFont();
+
+        nameLabel = new Label("", new Label.LabelStyle(nameFont, Color.WHITE));
+        nameLabel.setColor(NORMAL_TEXT);
+        nameLabel.setTouchable(Touchable.disabled);
+        addActor(nameLabel);
 
         revealGlow = new Image(createRevealGlow());
         revealGlow.setTouchable(Touchable.disabled);
@@ -66,6 +92,11 @@ public final class SnackActionView extends Group implements Disposable {
         pixel.setColor(Color.WHITE);
         pixel.fill();
         TextureRegionDrawable bar = createDrawable(pixel);
+
+        separator = new Image(bar);
+        separator.setColor(0.25f, 0.14f, 0.07f, 0.45f);
+        separator.setTouchable(Touchable.disabled);
+        addActor(separator);
 
         revealTrack = new Image(bar);
         revealTrack.setColor(0.20f, 0.09f, 0.04f, 0.75f);
@@ -77,33 +108,90 @@ public final class SnackActionView extends Group implements Disposable {
         revealProgress.setTouchable(Touchable.disabled);
         addActor(revealProgress);
 
+        setPlayerAnchor(1528f, 48f, PlayerInfoView.UI_SCALE);
+
         hideHighlight();
     }
 
     public void setPlayerAnchor(float x, float y, float scale) {
-        base.setBounds(x, y + 4f * scale, 344f * scale, 240f * scale);
-        button.setBounds(x + 212f * scale, y + 112f * scale, 120f * scale, 120f * scale);
+        button.setBounds(x + 12f * scale, y + 16f * scale, 60f * scale, 56f * scale);
+
+        nameLabel.setFontScale(scale);
+        nameLabel.setBounds(x + 84f * scale, y + 16f * scale, (PlayerInfoView.WIDTH - 100f) * scale, 56f * scale);
+
+        separator.setBounds(x + 16f * scale, y + (PlayerInfoView.SNACK_FOOTER_HEIGHT - 5f) * scale, (PlayerInfoView.WIDTH - 32f) * scale, 2f * scale);
+
+        activationArea.setBounds(x, y + 6f * scale, PlayerInfoView.WIDTH * scale, (PlayerInfoView.SNACK_FOOTER_HEIGHT - 6f) * scale);
+
+        usedBackground.setBounds(x + 3f * scale, y + 9f * scale, (PlayerInfoView.WIDTH - 6f) * scale, (PlayerInfoView.SNACK_FOOTER_HEIGHT - 14f) * scale);
+    }
+
+    private TextureRegionDrawable createUsedBackground() {
+        int width = Math.round(PlayerInfoView.WIDTH - 6f);
+        int height = Math.round(PlayerInfoView.SNACK_FOOTER_HEIGHT - 14f);
+        int radius = 19;
+
+        Pixmap pixmap = new Pixmap(width, height, Pixmap.Format.RGBA8888);
+
+        pixmap.setColor(0f, 0f, 0f, 0f);
+        pixmap.fill();
+
+        pixmap.setColor(Color.valueOf("D0C9BA"));
+
+        pixmap.fillRectangle(0, 0, width, height - radius);
+        pixmap.fillRectangle(radius, height - radius, width - radius * 2, radius);
+
+        pixmap.fillCircle(radius, height - radius - 1, radius);
+        pixmap.fillCircle(width - radius - 1, height - radius - 1, radius);
+
+        return createDrawable(pixmap);
     }
 
     public void showSnack(Snack snack) {
         setVisible(snack != null);
-        button.setColor(1f, 1f, 1f, 1f);
-        if (snack != null) {
-            button.setDrawable(icons.get(snack));
+        usedBackground.setVisible(false);
+
+        button.setColor(Color.WHITE);
+        nameLabel.setColor(NORMAL_TEXT);
+
+        if (snack == null) {
+            return;
+        }
+
+        button.setDrawable(icons.get(snack));
+
+        switch (snack) {
+            case OVO:
+                nameLabel.setText("Ovo colorido");
+                break;
+            case COXINHA:
+                nameLabel.setText("Coxinha");
+                break;
+            case TORRESMO:
+                nameLabel.setText("Torresmo");
+                break;
         }
     }
 
     public void setButtonEnabled(boolean enabled) {
-        button.setTouchable(enabled ? Touchable.enabled : Touchable.disabled);
+        button.setTouchable(Touchable.disabled);
+
+        activationArea.setTouchable(
+            enabled ? Touchable.enabled : Touchable.disabled
+        );
     }
 
     public void showUsedEgg() {
+        usedBackground.setVisible(true);
         button.setDrawable(usedEgg);
+        nameLabel.setColor(USED_TEXT);
         setButtonEnabled(false);
     }
 
     public void showUsedSnack(Snack snack) {
+        usedBackground.setVisible(true);
         button.setDrawable(usedIcons.get(snack));
+        nameLabel.setColor(USED_TEXT);
         setButtonEnabled(false);
     }
 
@@ -171,10 +259,29 @@ public final class SnackActionView extends Group implements Disposable {
         return new TextureRegionDrawable(new TextureRegion(texture));
     }
 
+    private BitmapFont createNameFont() {
+        FreeTypeFontGenerator generator =
+            new FreeTypeFontGenerator(Gdx.files.internal("fonts/NunitoSans-SemiBold.ttf"));
+
+        try {
+            FreeTypeFontGenerator.FreeTypeFontParameter config = new FreeTypeFontGenerator.FreeTypeFontParameter();
+
+            config.size = 26;
+            config.characters = FreeTypeFontGenerator.DEFAULT_CHARS + "áàâãéêíóôõúüçÁÀÂÃÉÊÍÓÔÕÚÜÇ";
+            config.minFilter = Texture.TextureFilter.Linear;
+            config.magFilter = Texture.TextureFilter.Linear;
+
+            return generator.generateFont(config);
+        } finally {
+            generator.dispose();
+        }
+    }
+
     @Override
     public void dispose() {
         for (Texture texture : textures) {
             texture.dispose();
         }
+        nameFont.dispose();
     }
 }

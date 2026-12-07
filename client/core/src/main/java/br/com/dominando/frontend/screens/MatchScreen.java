@@ -998,7 +998,7 @@ public class MatchScreen extends ScreenAdapter {
         gameHud.addActor(playerInfoView);
 
         snackActionView = new SnackActionView(this::useSnack);
-        gameHud.addActorBefore(playerInfoView, snackActionView);
+        gameHud.addActor(snackActionView);
 
         matchSettings = new OpeningDialogs(gameSettings, () -> {}, onLeaveMatch);
         matchSettingsIcon = new Texture(Gdx.files.internal("ui/icons/engrenagem-partida.png"));
@@ -2953,7 +2953,7 @@ public class MatchScreen extends ScreenAdapter {
         if (!mostrar) {
             limparRevelacaoOvoOnline();
             snackActionView.showSnack(null);
-            playerInfoView.setBackgroundVisible(true);
+            playerInfoView.setSnackVisible(false);
             return;
         }
 
@@ -2970,7 +2970,7 @@ public class MatchScreen extends ScreenAdapter {
         if (possuiTorresmo) {
             limparRevelacaoOvoOnline();
             snackActionView.showSnack(Snack.TORRESMO);
-            playerInfoView.setBackgroundVisible(false);
+            playerInfoView.setSnackVisible(true);
 
             if (onlineUsedTorresmoRound == rodada) {
                 snackActionView.showUsedSnack(Snack.TORRESMO);
@@ -2996,7 +2996,7 @@ public class MatchScreen extends ScreenAdapter {
         if (possuiCoxinha) {
             limparRevelacaoOvoOnline();
             snackActionView.showSnack(Snack.COXINHA);
-            playerInfoView.setBackgroundVisible(false);
+            playerInfoView.setSnackVisible(true);
 
             if (onlineUsedCoxinhaRound == rodada) {
                 snackActionView.showUsedSnack(Snack.COXINHA);
@@ -3010,7 +3010,7 @@ public class MatchScreen extends ScreenAdapter {
         }
 
         snackActionView.showSnack(possuiOvo ? Snack.OVO : null);
-        playerInfoView.setBackgroundVisible(!possuiOvo);
+        playerInfoView.setSnackVisible(possuiOvo);
 
         if (onlineUsedEggRound == rodada) {
             snackActionView.showUsedEgg();
@@ -3206,7 +3206,7 @@ public class MatchScreen extends ScreenAdapter {
     }
 
     private void showRoundSnack() {
-        playerInfoView.setBackgroundVisible(roundSnack == null);
+        playerInfoView.setSnackVisible(roundSnack != null);
         snackActionView.showSnack(roundSnack);
     }
 

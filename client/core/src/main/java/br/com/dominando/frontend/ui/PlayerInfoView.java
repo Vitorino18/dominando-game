@@ -13,6 +13,8 @@ import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
 import com.badlogic.gdx.utils.Align;
 import com.badlogic.gdx.utils.Disposable;
+import com.badlogic.gdx.graphics.g2d.NinePatch;
+import com.badlogic.gdx.scenes.scene2d.utils.NinePatchDrawable;
 
 import java.util.Locale;
 
@@ -23,6 +25,7 @@ public class PlayerInfoView extends Group implements Disposable {
     public static final float BODY_HEIGHT = 112f;
     public static final float SHADOW_HEIGHT = 6f;
     public static final float HEADER_HEIGHT = 54f;
+    public static final float SNACK_FOOTER_HEIGHT = 84f;
 
     public static final float TOTAL_HEIGHT = BODY_HEIGHT + HEADER_HEIGHT + SHADOW_HEIGHT;
 
@@ -38,8 +41,8 @@ public class PlayerInfoView extends Group implements Disposable {
     private final Texture greenCapTexture;
     private final Texture goldCapTexture;
 
-    private final TextureRegionDrawable idleCardDrawable;
-    private final TextureRegionDrawable activeCardDrawable;
+    private final NinePatchDrawable idleCardDrawable;
+    private final NinePatchDrawable activeCardDrawable;
     private final TextureRegionDrawable greenCapDrawable;
     private final TextureRegionDrawable goldCapDrawable;
 
@@ -58,17 +61,12 @@ public class PlayerInfoView extends Group implements Disposable {
 
     private int displayedCount;
     private boolean activeTurn;
+    private boolean snackVisible;
 
-    public PlayerInfoView(
-        boolean avatarOnRight,
-        String playerName,
-        int displayedCount
-    ) {
+    public PlayerInfoView(boolean avatarOnRight, String playerName, int displayedCount) {
         localPlayer = avatarOnRight;
 
-        float height = localPlayer
-            ? TOTAL_HEIGHT
-            : BODY_HEIGHT + SHADOW_HEIGHT;
+        float height = localPlayer ? TOTAL_HEIGHT : BODY_HEIGHT + SHADOW_HEIGHT;
 
         setSize(WIDTH, height);
         setTouchable(Touchable.disabled);
@@ -79,8 +77,13 @@ public class PlayerInfoView extends Group implements Disposable {
         greenCapTexture = loadTexture("ui/score/tampinha-verde.png");
         goldCapTexture = loadTexture("ui/score/tampinha-amarela.png");
 
-        idleCardDrawable = new TextureRegionDrawable(idleCardTexture);
-        activeCardDrawable = new TextureRegionDrawable(activeCardTexture);
+        idleCardDrawable = new NinePatchDrawable(
+            new NinePatch(idleCardTexture, 24, 24, localPlayer ? 60 : 24, 28)
+        );
+
+        activeCardDrawable = new NinePatchDrawable(
+            new NinePatch(activeCardTexture, 24, 24, localPlayer ? 60 : 24, 28)
+        );
         greenCapDrawable = new TextureRegionDrawable(greenCapTexture);
         goldCapDrawable = new TextureRegionDrawable(goldCapTexture);
 
@@ -132,6 +135,30 @@ public class PlayerInfoView extends Group implements Disposable {
         setPlayerName(playerName);
         setDisplayedCount(displayedCount);
         setActiveTurn(false);
+    }
+
+    public void setSnackVisible(boolean visible) {
+        if (!localPlayer || snackVisible == visible) {
+            return;
+        }
+
+        snackVisible = visible;
+
+        float footerHeight = visible ? SNACK_FOOTER_HEIGHT : 0f;
+        float identityOffset = footerHeight - (visible ? 8f : 0f);
+
+        setHeight(TOTAL_HEIGHT + footerHeight);
+
+        background.setVisible(true);
+        background.setBounds(0f, 0f, WIDTH, getHeight());
+
+        avatar.setY(20f + identityOffset);
+        initialLabel.setY(20f + identityOffset);
+        nameLabel.setY(58f + identityOffset);
+        countLabel.setY(28f + identityOffset);
+        opponentMessageLabel.setY(5f + identityOffset);
+
+        turnLabel.setY(BODY_HEIGHT + footerHeight);
     }
 
     public void setPlayerName(String name) {
