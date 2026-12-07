@@ -15,6 +15,7 @@ import com.badlogic.gdx.utils.Align;
 import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.scenes.scene2d.Actor;
+import com.badlogic.gdx.math.Interpolation;
 
 public class CavaView extends Group implements Disposable {
 
@@ -23,10 +24,21 @@ public class CavaView extends Group implements Disposable {
     private final Label counterLabel;
     private final Array<DominoTile> pile = new Array<>();
     private int previousCount = -1;
+    private final Texture drawHintTexture;
+    private final Image drawHint;
+    private boolean highlighted;
 
     public CavaView(DominoAssets assets, int displayedCount) {
         setSize(170f, 120f);
         setTouchable(Touchable.disabled);
+        drawHintTexture = createDrawHintTexture();
+
+        drawHint = new Image(drawHintTexture);
+        drawHint.setBounds(-24f, -24f, 218f, 168f);
+        drawHint.setTouchable(Touchable.disabled);
+        drawHint.setVisible(false);
+
+        addActor(drawHint);
 
         addBack(assets, 40.04f, 66.68f, 82f, -12f);
         addBack(assets, 69.83f, 51.38f, 82f, 7f);
@@ -59,6 +71,73 @@ public class CavaView extends Group implements Disposable {
         tile.setRotation(rotation);
         pile.add(tile);
         addActor(tile);
+    }
+
+    @Override
+    public void act(float delta) {
+        setHighlighted(
+            isVisible()
+                && getTouchable() == Touchable.enabled
+                && previousCount > 0
+        );
+
+        super.act(delta);
+    }
+
+    private void setHighlighted(boolean active) {
+        if (highlighted == active) {
+            return;
+        }
+
+        highlighted = active;
+
+        drawHint.clearActions();
+        drawHint.setVisible(active);
+        drawHint.getColor().a = 0.4f;
+
+        if (active) {
+            drawHint.addAction(Actions.forever(
+                Actions.sequence(
+                    Actions.alpha(
+                        1f, 0.65f, Interpolation.smooth
+                    ),
+                    Actions.alpha(
+                        0.4f, 0.65f, Interpolation.smooth
+                    )
+                )
+            ));
+        }
+    }
+
+    private Texture createDrawHintTexture() {
+        int size = 128;
+        Pixmap pixmap = new Pixmap(size, size, Pixmap.Format.RGBA8888);
+
+        try {
+            pixmap.setBlending(Pixmap.Blending.None);
+
+            for (int y = 0; y < size; y++) {
+                float dy = (2f * y + 1f) / size - 1f;
+
+                for (int x = 0; x < size; x++) {
+                    float dx = (2f * x + 1f) / size - 1f;
+                    float falloff = Math.max(0f, 1f - dx * dx - dy * dy);
+                    float alpha = 0.75f * falloff * falloff;
+
+                    pixmap.drawPixel(x, y, Color.rgba8888(240f / 255f, 182f / 255f, 57f / 255f, alpha));
+                }
+            }
+
+            Texture texture = new Texture(pixmap);
+            texture.setFilter(
+                Texture.TextureFilter.Linear,
+                Texture.TextureFilter.Linear
+            );
+
+            return texture;
+        } finally {
+            pixmap.dispose();
+        }
     }
 
     @Override
@@ -148,5 +227,6 @@ public class CavaView extends Group implements Disposable {
     public void dispose() {
         counterFont.dispose();
         counterTexture.dispose();
+        drawHintTexture.dispose();
     }
 }
