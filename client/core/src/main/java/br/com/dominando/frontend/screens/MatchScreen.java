@@ -1732,11 +1732,23 @@ public class MatchScreen extends ScreenAdapter {
         passButton.setAvailable(passar);
 
         if (canSelectOnline() && onlineActionMessage == null) {
-            playerInfoView.setTurnPrompt(
-                passar ? "Bata duas vezes"
-                    : comprar ? "Toque na cava"
-                    : "Sua Vez"
-            );
+            String prompt;
+
+            if (passar) {
+                if (passButton.taps == 0) {
+                    prompt = "Toque em passar";
+                } else if (passButton.taps == 1) {
+                    prompt = "Mais um toque";
+                } else {
+                    prompt = "Passando...";
+                }
+            } else if (comprar) {
+                prompt = "Toque no cava";
+            } else {
+                prompt = "Sua vez";
+            }
+
+            playerInfoView.setTurnPrompt(prompt);
         }
     }
 
@@ -3844,7 +3856,7 @@ public class MatchScreen extends ScreenAdapter {
     }
 
     private static final class PassButton extends Group implements Disposable {
-        private static final float SIZE = 176f;
+        private static final float SIZE = 200f;
         private static final int FRAME_SIZE = 256;
 
         private final Texture texture;
@@ -3853,6 +3865,7 @@ public class MatchScreen extends ScreenAdapter {
         private final Label count;
 
         private int taps;
+        private boolean highlighted;
 
         PassButton(BitmapFont font) {
             setSize(SIZE, SIZE);
@@ -3865,11 +3878,12 @@ public class MatchScreen extends ScreenAdapter {
 
             face = new Image();
             face.setBounds(0f, 0f, SIZE, SIZE);
+            face.setOrigin(Align.center);
             face.setTouchable(Touchable.disabled);
             addActor(face);
 
             Label.LabelStyle style = new Label.LabelStyle(font, Color.valueOf("234730"));
-            Label title = new Label("BATER", style);
+            Label title = new Label("PASSAR", style);
             title.setAlignment(Align.center);
             title.setBounds(0f, SIZE / 2f - 2f, SIZE, 28f);
             title.setTouchable(Touchable.disabled);
@@ -3893,13 +3907,37 @@ public class MatchScreen extends ScreenAdapter {
                 showTaps(0);
             }
 
-            setTouchable(available && taps < 2 ? Touchable.enabled : Touchable.disabled);
+            boolean canTap = available && taps < 2;
+
+            setTouchable(canTap ? Touchable.enabled : Touchable.disabled);
+
+            setHighlighted(canTap);
+        }
+
+        private void setHighlighted(boolean active) {
+            if (highlighted == active) {
+                return;
+            }
+
+            highlighted = active;
+
+            face.clearActions();
+            face.setScale(1f);
+
+            if (active) {
+                face.addAction(Actions.forever(
+                    Actions.sequence(
+                        Actions.scaleTo(1.06f, 1.06f, 0.65f, Interpolation.smooth),
+                        Actions.scaleTo(1f, 1f, 0.65f, Interpolation.smooth)
+                    )
+                ));
+            }
         }
 
         void showTaps(int taps) {
             this.taps = taps;
             face.setDrawable(faces[taps]);
-            count.setText(taps + "/2");
+            count.setText(taps == 0 ? "2 TOQUES" : taps + "/2");
         }
 
         @Override
