@@ -20,13 +20,14 @@ import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
 import com.badlogic.gdx.utils.Align;
 import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.ScreenUtils;
-import br.com.dominando.frontend.ui.GameViewport;
+
 import com.badlogic.gdx.utils.Scaling;
 import com.badlogic.gdx.audio.Sound;
+import com.badlogic.gdx.scenes.scene2d.Group;
 
 import br.com.dominando.frontend.settings.GameSettings;
-
 import br.com.dominando.frontend.audio.GameAudio;
+import br.com.dominando.frontend.ui.GameViewport;
 
 
 public class WaitingScreen extends ScreenAdapter {
@@ -67,6 +68,10 @@ public class WaitingScreen extends ScreenAdapter {
     private final TextButton startButton;
     private final TextButton cancelButton;
 
+    private final Group waitingContent = new Group();
+    private final Image logoImage;
+    private final Image waitingTitle;
+
     public WaitingScreen(String roomCode, boolean criador, Runnable onCancel, Runnable onStart){
         if (roomCode == null || roomCode.length() != 6) {
             throw new IllegalArgumentException("Espera-se um código de 6 caracteres");
@@ -85,7 +90,7 @@ public class WaitingScreen extends ScreenAdapter {
         backgroundImage = addImage(loadTexture("ui/pairing/fundo-engradados.png"), 0f, 0f, WIDTH, HEIGHT);
         backgroundImage.setScaling(Scaling.fill);
 
-        addImage(loadTexture("ui/pairing/logo-desce-uma.png"), 145f, 64f, 649.822f, 473f);
+        logoImage = addImage(loadTexture("ui/pairing/logo-desce-uma.png"), 145f, 64f, 649.822f, 473f);
 
         rightBackground = addSolid(green, 960f, 0f, 960f, HEIGHT);
 
@@ -94,7 +99,8 @@ public class WaitingScreen extends ScreenAdapter {
 
         divider = addSolid(brown, 960f, 0f, 6f, HEIGHT);
 
-        addImage(loadTexture("ui/waiting/titulo-mesa-criada.png"), 1160f, 48f, 561f, 187f);
+        waitingTitle = addImage(loadTexture("ui/waiting/titulo-mesa-criada.png"), 1160f, 48f, 561f, 187f);
+
         addLabel(
             criador
                 ? "ENVIE ESSE CÓDIGO PARA QUEM VAI JOGAR COM VOCÊ"
@@ -183,13 +189,23 @@ public class WaitingScreen extends ScreenAdapter {
 
         TextButton.TextButtonStyle cancelStyle = new TextButton.TextButtonStyle();
 
-        cancelStyle.font = labelFont;
-        cancelStyle.fontColor = new Color(cream.r, cream.g, cream.b, 0.85f);
-        cancelStyle.downFontColor = Color.WHITE;
+        cancelStyle.font = buttonFont;
+        cancelStyle.fontColor = brown;
+        cancelStyle.disabledFontColor =
+            new Color(brown.r, brown.g, brown.b, 0.5f);
 
-        cancelButton = new TextButton("VOLTAR", cancelStyle);
+        TextureRegionDrawable cancelBackground = roundedBackground(220, 60, 14, 3, cream, 4);
 
-        place(cancelButton, 1290f, 878f, 300f, 72f);
+        cancelStyle.up = cancelBackground;
+        cancelStyle.disabled = cancelBackground.tint(new Color(1f, 1f, 1f, 0.6f));
+        cancelStyle.down = roundedBackground(220, 60, 14, 3, Color.valueOf("DFC795"), 4);
+        cancelStyle.pressedOffsetY = -2f;
+
+        cancelButton = new TextButton("SAIR", cancelStyle);
+        cancelButton.getLabel().setFontScale(0.72f);
+        cancelButton.padBottom(4f);
+
+        place(cancelButton, 1330f, 890f, 220f, 64f);
         stage.addActor(cancelButton);
 
         copyButton.addListener(new ChangeListener() {
@@ -207,6 +223,16 @@ public class WaitingScreen extends ScreenAdapter {
                 onCancel.run();
             }
         });
+
+        waitingContent.setTransform(false);
+
+        int firstContentIndex = divider.getZIndex() + 1;
+
+        while (stage.getActors().size > firstContentIndex) {
+            waitingContent.addActor(stage.getActors().get(firstContentIndex));
+        }
+
+        stage.addActor(waitingContent);
     }
 
     public void atualizarStatus(String mensagem) {
@@ -391,12 +417,32 @@ public class WaitingScreen extends ScreenAdapter {
 
         viewport.update(width, height, true);
         viewport.cover(backgroundImage);
+        alignColumns();
+    }
 
-        rightBackground.setBounds(WIDTH / 2f, viewport.getBottom(), viewport.getWorldWidth() / 2f, viewport.getWorldHeight());
+    private void alignColumns() {
+        float visibleWidth = viewport.getWorldWidth();
+        float visibleHeight = viewport.getWorldHeight();
 
-        rightTexture.setBounds(rightBackground.getX(), rightBackground.getY(), rightBackground.getWidth(), rightBackground.getHeight());
+        float halfWidth = visibleWidth / 2f;
+        float middleX = viewport.getLeft() + halfWidth;
 
-        divider.setBounds(WIDTH / 2f, viewport.getBottom(), 6f, viewport.getWorldHeight());
+        float leftCenter = middleX - halfWidth / 2f;
+        float rightCenter = middleX + halfWidth / 2f;
+        float centerY = viewport.getBottom() + visibleHeight / 2f;
+
+        rightBackground.setBounds(middleX, viewport.getBottom(), halfWidth, visibleHeight);
+
+        rightTexture.setBounds(middleX, viewport.getBottom(), halfWidth, visibleHeight);
+
+        divider.setBounds(middleX - 3f, viewport.getBottom(), 6f, visibleHeight);
+
+        logoImage.setPosition(leftCenter - logoImage.getWidth() / 2f, viewport.getBottom() + visibleHeight - 64f - logoImage.getHeight());
+
+        float contentTop = waitingTitle.getY() + waitingTitle.getHeight();
+        float contentBottom = cancelButton.getY();
+
+        waitingContent.setPosition(rightCenter - WIDTH * 0.75f, centerY - (contentTop + contentBottom) / 2f);
     }
 
     @Override
