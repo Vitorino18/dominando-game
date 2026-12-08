@@ -116,6 +116,8 @@ public final class IntervalView extends Group implements Disposable {
 
     private volatile boolean shopAmbienceFinished;
 
+    private boolean tutorialMode;
+
     private BitmapFont createFont(String file, int size) {
         FreeTypeFontGenerator generator = new FreeTypeFontGenerator(Gdx.files.internal("fonts/" + file));
 
@@ -330,6 +332,7 @@ public final class IntervalView extends Group implements Disposable {
 
     private void addSnackHotspot(Snack snack, float x, float y, float w, float h) {
         Actor hotspot = new Actor();
+        hotspot.setName("tutorial-snack-" + snack.name());
         hotspot.setBounds(x, y, w, h);
         addActor(hotspot);
 
@@ -349,6 +352,7 @@ public final class IntervalView extends Group implements Disposable {
     }
 
     public void open(int balance, Set<Snack> alreadyBought, boolean boughtThisInterval, boolean refuseNextOrder, Consumer<Snack> onPurchaseConfirmed) {
+        tutorialMode = false;
 
         this.boughtThisInterval = boughtThisInterval;
         this.balance = balance;
@@ -374,6 +378,8 @@ public final class IntervalView extends Group implements Disposable {
     }
 
     public void openOnline(int balance, float secondsRemaining, boolean alreadyBought, Consumer<Snack> onPurchaseRequested) {
+        tutorialMode = false;
+
         onlineOffers.clear();
         onlineMode = true;
         onOnlinePurchaseRequested = onPurchaseRequested;
@@ -717,13 +723,54 @@ public final class IntervalView extends Group implements Disposable {
         dimmer.setVisible(showOrder || isReconnecting());
     }
 
+    public void openTutorial(Consumer<Snack> onPurchase) {
+        open(
+            6,
+            EnumSet.noneOf(Snack.class),
+            false,
+            false,
+            onPurchase
+        );
+
+        tutorialMode = true;
+        refreshModalVisibility();
+        refreshClock();
+    }
+
+    public Actor getTutorialBalanceTarget() {
+        return balanceLabel;
+    }
+
+    public Actor getTutorialTimerTarget() {
+        return timerLabel;
+    }
+
+    public Actor getTutorialSnackTarget(Snack snack) {
+        return trayScene.findActor("tutorial-snack-" + snack.name());
+    }
+
+    public void showTutorialOrder(Snack snack) {
+        if (!tutorialMode) {
+            return;
+        }
+
+        selectedSnack = snack;
+        orderState = OrderState.DETAIL;
+        refreshOrder();
+        refreshModalVisibility();
+    }
+
+    public Actor getTutorialOrderTarget() {
+        return orderButton;
+    }
+
     @Override
     public void act(float delta) {
         if (!isVisible()) {
             return;
         }
         super.act(delta);
-        if (!onlineMode) {
+        if (!onlineMode && !tutorialMode) {
             remaining = Math.max(0f, remaining - delta);
         }
         refreshClock();

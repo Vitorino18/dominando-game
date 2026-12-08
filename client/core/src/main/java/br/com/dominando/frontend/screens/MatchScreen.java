@@ -53,6 +53,9 @@ import br.com.dominando.frontend.ui.IntervalView.Snack;
 import br.com.dominando.frontend.audio.GameAudio;
 import br.com.dominando.frontend.ui.OnlineHandsView;
 import br.com.dominando.frontend.ui.TableImpact;
+import br.com.dominando.frontend.match.TutorialScenarios;
+import br.com.dominando.frontend.match.TutorialScenarios.Lesson;
+import br.com.dominando.frontend.ui.TutorialOverlay;
 
 import br.com.dominando.grpc.EstadoJogoResponse;
 import br.com.dominando.grpc.JogadorMensagem;
@@ -235,6 +238,22 @@ public class MatchScreen extends ScreenAdapter {
 
     private final TableImpact tableImpact;
     private boolean suppressImpactAfterReconnect;
+
+    private final boolean tutorialMode;
+    private boolean tutorialStarted;
+    private boolean tutorialAwaitingNext;
+    private boolean tutorialTransitionPending;
+
+    private TutorialOverlay tutorialOverlay;
+    private Lesson tutorialLesson = Lesson.OPENING;
+
+    private String tutorialHintKey;
+    private int tutorialInitialStock;
+    private int tutorialInitialChain;
+    private Runnable tutorialExitAction;
+    private Actor tutorialHandFocus;
+    private boolean tutorialOpponentScheduled;
+    private int tutorialShopStep = -1;
 
     public MatchScreen(Runnable onLeaveMatch, Runnable onUiClick) {
         this(onLeaveMatch, onUiClick, null, null);
@@ -872,7 +891,29 @@ public class MatchScreen extends ScreenAdapter {
         onPassarVezOnline.run();
     }
 
-    public MatchScreen (Runnable onLeaveMatch, Runnable onUiClick, String playerName, EstadoJogoResponse initialState) {
+    public MatchScreen(
+        Runnable onLeaveMatch,
+        Runnable onUiClick,
+        String playerName,
+        EstadoJogoResponse initialState
+    ) {
+        this(
+            onLeaveMatch,
+            onUiClick,
+            playerName,
+            initialState,
+            false
+        );
+    }
+
+    public MatchScreen(Runnable onLeaveMatch, Runnable onUiClick, String playerName, EstadoJogoResponse initialState, boolean tutorialMode) {
+        this.tutorialMode = tutorialMode && initialState == null;
+
+        if (this.tutorialMode) {
+            entranceTime = PREPARATION_END;
+            entranceFinished = true;
+        }
+
         this.onUiClick = onUiClick;
         online = initialState != null;
         onlinePlayerName = playerName == null ? "" : playerName.trim();
@@ -1079,6 +1120,10 @@ public class MatchScreen extends ScreenAdapter {
         } else {
             onlineHandsView = null;
             startRound(null);
+        }
+
+        if (this.tutorialMode) {
+            setupTutorial(onLeaveMatch);
         }
     }
 
@@ -2052,15 +2097,14 @@ public class MatchScreen extends ScreenAdapter {
         float top = bottom + viewport.getWorldHeight();
 
         opponentInfoView.setPosition(left + margin, top - margin - opponentInfoView.getHeight());
-
         playerInfoView.setPosition(right - margin - playerInfoView.getWidth(), bottom + margin);
-
         settingsButton.setPosition(right - margin - settingsButton.getWidth(), top - margin - settingsButton.getHeight());
-
         passButton.setPosition(opponentInfoView.getX() + (opponentInfoView.getWidth() - passButton.getWidth()) / 2f, bottom + margin);
-
         snackActionView.setPlayerAnchor(playerInfoView.getX(), playerInfoView.getY(), PlayerInfoView.UI_SCALE);
 
+        if (tutorialOverlay != null) {
+            tutorialOverlay.resize(viewport);
+        }
     }
 
 
@@ -2391,12 +2435,16 @@ public class MatchScreen extends ScreenAdapter {
         playerInfoView.setVisible(true);
         opponentInfoView.setVisible(true);
         roundOpeningPreference = preferredStarter;
-        round = new LocalDominoRound(dealRandom, preferredStarter);
+        round = isTutorialGuided() ? TutorialScenarios.create(tutorialLesson) : new LocalDominoRound(dealRandom, preferredStarter);
 
         for (Player player : Player.values()) {
             for (Stone stone : round.hand(player)) {
                 createHandActor(stone, player);
             }
+        }
+
+        if (isTutorialGuided()) {
+            installTutorialBoard();
         }
 
         layoutHand(Player.HUMAN);
@@ -3325,7 +3373,7 @@ public class MatchScreen extends ScreenAdapter {
         }
         applyChainLayout(poses, placement);
         Pose target = poses.get(placement);
-        float duration = CHAIN_MOVE_DURATION;
+        float duration = isTutorialGuided() ? 0.9f : CHAIN_MOVE_DURATION;
         tile.addAction(Actions.sequence(
             Actions.parallel(
                 Actions.moveTo(target.x, target.y, duration, Interpolation.smooth),
@@ -3478,6 +3526,10 @@ public class MatchScreen extends ScreenAdapter {
         opponentInfoView.setActiveTurn(opponent);
         cavaView.setTouchable(human && !choosingCoxinha && round.canDraw() ? Touchable.enabled : Touchable.disabled);
         passButton.setAvailable(human && round.canPass());
+
+        if (isTutorialGuided()) {
+            return;
+        }
 
         if (round.isFinished()) {
             showResult();
@@ -4294,7 +4346,12 @@ public class MatchScreen extends ScreenAdapter {
         ScreenUtils.clear(0f, 0f, 0f, 1f);
 
         stage.getViewport().apply();
-        if (!updateInterval(delta)) {
+
+        if (isTutorialGuided()) {
+            stage.act(dt);
+            updateTutorial();
+            tutorialOverlay.act(0f);
+        } else if (!updateInterval(delta)) {
             toggleClosedRoundPreview();
             previewEgg();
             previewOtherSnacks();
@@ -4384,6 +4441,10 @@ public class MatchScreen extends ScreenAdapter {
     public void dispose() {
         hide();
 
+        if (tutorialOverlay != null) {
+            tutorialOverlay.dispose();
+        }
+
         tableImpact.dispose();
         GameAudio.dispose(snackPurchaseSound);
         GameAudio.dispose(coinRewardSound);
@@ -4412,5 +4473,718 @@ public class MatchScreen extends ScreenAdapter {
         matchSettings.dispose();
         matchSettingsIcon.dispose();
         dealCavaView.dispose();
+    }
+
+    private boolean isTutorialGuided() {
+        return tutorialMode;
+    }
+
+    private void setupTutorial(Runnable onLeaveMatch) {
+        tutorialExitAction = onLeaveMatch;
+
+        tutorialHandFocus = new Actor();
+        tutorialHandFocus.setTouchable(Touchable.disabled);
+        gameHud.addActor(tutorialHandFocus);
+
+        tutorialOverlay = new TutorialOverlay(() -> {
+            onUiClick.run();
+            tutorialExitAction.run();
+        });
+
+        tutorialOverlay.resize(viewport);
+        hudLayer.addActor(tutorialOverlay);
+
+        showTutorialIntro(0);
+    }
+
+    private void showTutorialIntro(int step) {
+        if (step >= 4) {
+            beginTutorialLesson(Lesson.OPENING);
+            return;
+        }
+
+        String[] headings = {
+            "BEM-VINDO À MESA",
+            "SUAS PEDRAS",
+            "OS NOMES DO DOMINÓ",
+            "QUEM COMEÇA?"
+        };
+
+        String[] messages = {
+            "Conheça a mesa, as jogadas e os petiscos do Desce Uma. "
+                + "Você avança no seu ritmo, com exemplos guiados.",
+
+            "Na partida, cada jogador recebe sete pedras. "
+                + "Cada pedra tem duas metades. "
+                + "Vamos usar alguns exemplos para aprender.",
+
+            "Branca (0), ás (1), duque (2), terno (3), "
+                + "quadra (4), quina (5) e sena (6).",
+
+            "Na primeira rodada, abre quem tem a maior bucha distribuída. "
+                + "A sena é a maior. "
+                + "Depois, quem venceu abre a próxima rodada."
+        };
+
+        updateTutorialHandFocus();
+
+        Actor target = step == 1
+            ? tutorialHandFocus
+            : step == 3
+            ? handActors.get(tutorialExpectedStone())
+            : null;
+
+        tutorialOverlay.showExplanation(
+            headings[step], messages[step], target
+        );
+
+        tutorialContinue(
+            step == 0 ? "COMEÇAR" : "PRÓXIMA ETAPA",
+            () -> showTutorialIntro(step + 1)
+        );
+    }
+
+    private void updateTutorialHandFocus() {
+        float minX = Float.POSITIVE_INFINITY;
+        float minY = Float.POSITIVE_INFINITY;
+        float maxX = Float.NEGATIVE_INFINITY;
+        float maxY = Float.NEGATIVE_INFINITY;
+
+        for (Stone stone : round.hand(Player.HUMAN)) {
+            DominoTile tile = handActors.get(stone);
+
+            if (tile == null) {
+                continue;
+            }
+
+            minX = Math.min(minX, tile.getX());
+            minY = Math.min(minY, tile.getY());
+
+            maxX = Math.max(
+                maxX, tile.getX() + tile.getWidth()
+            );
+
+            maxY = Math.max(
+                maxY, tile.getY() + tile.getHeight()
+            );
+        }
+
+        if (minX != Float.POSITIVE_INFINITY) {
+            tutorialHandFocus.setBounds(
+                minX, minY,
+                maxX - minX, maxY - minY
+            );
+        }
+    }
+
+    private void installTutorialBoard() {
+        int index = 0;
+
+        for (Placement placement : round.chain()) {
+            Side side = index++ == 0
+                ? Side.LEFT : Side.RIGHT;
+
+            chainMoves.add(
+                new ChainMove(placement, side)
+            );
+
+            DominoTile tile = new DominoTile(
+                dominoAssets,
+                placement.stone.first,
+                placement.stone.second
+            );
+
+            tile.setTouchable(Touchable.disabled);
+
+            chainActors.put(placement, tile);
+            tilesLayer.addActor(tile);
+        }
+
+        Map<Placement, Pose> poses =
+            layoutChain(chainMoves, chainSizePercent);
+
+        if (poses == null) {
+            throw new IllegalStateException(
+                "Não foi possível montar a mesa do tutorial."
+            );
+        }
+
+        for (
+            Map.Entry<Placement, DominoTile> entry
+            : chainActors.entrySet()
+        ) {
+            poses.get(entry.getKey())
+                .applyTo(entry.getValue());
+        }
+    }
+
+    private void beginTutorialLesson(Lesson lesson) {
+        tutorialLesson = lesson;
+        tutorialStarted = true;
+        tutorialAwaitingNext = false;
+        tutorialOpponentScheduled = false;
+        tutorialHintKey = null;
+
+        movingStone = false;
+        startRound(null);
+
+        tutorialInitialStock = round.stockCount();
+        tutorialInitialChain = round.chain().size();
+
+        updateTutorial();
+        tutorialOverlay.act(0f);
+    }
+
+    private void updateTutorial() {
+        if (!isTutorialGuided()
+            || !tutorialStarted
+            || tutorialAwaitingNext
+            || movingStone
+            || tutorialOpponentScheduled) {
+            return;
+        }
+
+        if (round.chain().size() > tutorialInitialChain) {
+            if (tutorialLesson == Lesson.OPENING
+                && round.turn() == Player.OPPONENT) {
+
+                if (tutorialHint(
+                    "opponent",
+                    "VEZ DO ADVERSÁRIO",
+                    "Agora é a vez do outro jogador. "
+                        + "Veja uma resposta de exemplo.",
+                    opponentInfoView
+                )) {
+                    tutorialOverlay.showExplanation(
+                        "VEZ DO ADVERSÁRIO",
+                        "Agora é a vez do outro jogador. "
+                            + "Veja uma resposta de exemplo.",
+                        opponentInfoView
+                    );
+
+                    tutorialContinue(
+                        "VER JOGADA",
+                        this::scheduleTutorialOpponent
+                    );
+                }
+
+                return;
+            }
+
+            completeTutorialLesson();
+            return;
+        }
+
+        if (tutorialLesson == Lesson.PASSING) {
+            if (round.turn() != Player.HUMAN) {
+                completeTutorialLesson();
+                return;
+            }
+
+            String message = passButton.taps == 0
+                ? "A cava está vazia e nenhuma pedra sua encaixa. "
+                + "Toque duas vezes em PASSAR."
+                : passButton.taps == 1
+                ? "Uma batida! Toque mais uma vez para passar."
+                : "Passando a vez...";
+
+            playerInfoView.setTurnPrompt(
+                passButton.taps == 1
+                    ? "Mais um toque"
+                    : "Toque em passar"
+            );
+
+            tutorialHint(
+                "pass-" + passButton.taps,
+                "PASSAR A VEZ",
+                message,
+                passButton
+            );
+
+            return;
+        }
+
+        if (tutorialLesson == Lesson.DRAWING
+            && round.stockCount() == tutorialInitialStock) {
+
+            tutorialHint(
+                "draw",
+                "HORA DE CAVAR",
+                "Nenhuma pedra sua encaixa. "
+                    + "Toque na cava para comprar uma pedra.",
+                cavaView
+            );
+
+            return;
+        }
+
+        Stone expected = tutorialExpectedStone();
+
+        if (expected == null) {
+            throw new IllegalStateException(
+                "A peça esperada não está na mão do tutorial."
+            );
+        }
+
+        if (selectedStone == expected) {
+            Actor preview = leftEndPreview.isVisible()
+                ? leftEndPreview
+                : rightEndPreview;
+
+            tutorialHint(
+                "place",
+                "COLOQUE NA MESA",
+                tutorialLesson == Lesson.OPENING
+                    ? "Toque no encaixe transparente "
+                    + "para colocar a bucha de sena na mesa."
+                    : "Toque no encaixe transparente. "
+                    + "A quina encontra a outra quina.",
+                preview
+            );
+
+            return;
+        }
+
+        String message;
+
+        switch (tutorialLesson) {
+            case OPENING:
+                message =
+                    "As duas metades iguais formam uma bucha. "
+                        + "Esta é a bucha de sena (6|6). "
+                        + "Toque nela para selecionar.";
+                break;
+
+            case DRAWING:
+                message =
+                    "A pedra comprada tem branca (0) e quina (5). "
+                        + "O lado de quina encaixa na mesa. "
+                        + "Selecione a pedra.";
+                break;
+
+            case LAST_STONE:
+                message =
+                    "Falta uma pedra! "
+                        + "Selecione a pedra com duque (2) e quina (5) "
+                        + "para encerrar este exemplo de rodada.";
+                break;
+
+            default:
+                message =
+                    "Uma ponta da mesa é quina (5). "
+                        + "Selecione a pedra com duque (2) e quina (5).";
+                break;
+        }
+
+        tutorialHint(
+            "select",
+            "SUA VEZ",
+            message,
+            handActors.get(expected)
+        );
+    }
+
+    private void scheduleTutorialOpponent() {
+        tutorialOpponentScheduled = true;
+
+        tutorialOverlay.showExplanation(
+            "VEZ DO ADVERSÁRIO",
+            "Ele vai ligar o lado de sena à sena da mesa. "
+                + "Observe a pedra.",
+            opponentInfoView
+        );
+
+        hudLayer.addAction(
+            Actions.sequence(
+                Actions.delay(0.9f),
+                Actions.run(() -> {
+                    if (tutorialOverlay.getStage() == null
+                        || tutorialAwaitingNext
+                        || tutorialLesson != Lesson.OPENING) {
+                        return;
+                    }
+
+                    tutorialOpponentScheduled = false;
+
+                    Stone stone =
+                        round.hand(Player.OPPONENT).get(0);
+
+                    Side side =
+                        round.preview(stone, Side.LEFT) != null
+                            ? Side.LEFT
+                            : Side.RIGHT;
+
+                    playStone(stone, side);
+
+                    tutorialOverlay.showExplanation(
+                        "VEZ DO ADVERSÁRIO",
+                        "O lado de sena encontra a sena da mesa. "
+                            + "A nova ponta é quina (5).",
+                        lastTutorialPlacementActor()
+                    );
+                })
+            )
+        );
+    }
+
+    private Actor lastTutorialPlacementActor() {
+        if (chainMoves.isEmpty()) {
+            return null;
+        }
+
+        return chainActors.get(
+            chainMoves.get(chainMoves.size() - 1).placement
+        );
+    }
+
+    private Stone tutorialExpectedStone() {
+        int first = tutorialLesson == Lesson.OPENING
+            ? 6
+            : tutorialLesson == Lesson.DRAWING ? 0 : 2;
+
+        int second =
+            tutorialLesson == Lesson.OPENING ? 6 : 5;
+
+        for (Stone stone : round.hand(Player.HUMAN)) {
+            if ((stone.first == first
+                && stone.second == second)
+                || (stone.first == second
+                && stone.second == first)) {
+                return stone;
+            }
+        }
+
+        return null;
+    }
+
+    private boolean tutorialHint(
+        String key,
+        String heading,
+        String message,
+        Actor target
+    ) {
+        if (key.equals(tutorialHintKey)) {
+            return false;
+        }
+
+        tutorialHintKey = key;
+
+        tutorialOverlay.showStep(
+            heading, message, target
+        );
+
+        return true;
+    }
+
+    private void tutorialContinue(
+        String text,
+        Runnable action
+    ) {
+        tutorialOverlay.showContinue(text, () -> {
+            if (tutorialTransitionPending) {
+                return;
+            }
+
+            tutorialTransitionPending = true;
+
+            Gdx.app.postRunnable(() -> {
+                tutorialTransitionPending = false;
+
+                if (isTutorialGuided()
+                    && tutorialOverlay.getStage() != null) {
+                    action.run();
+                }
+            });
+        });
+    }
+
+    private void completeTutorialLesson() {
+        tutorialAwaitingNext = true;
+
+        String[] headings = {
+            "DE VOLTA A VOCÊ",
+            "BOM ENCAIXE!",
+            "PEDRA NA MESA!",
+            "VEZ PASSADA",
+            "RODADA SUA!"
+        };
+
+        String[] messages = {
+            "A pedra do adversário ficou na mesa "
+                + "e a vez voltou para você. "
+                + "Confira o encaixe antes de avançar.",
+
+            "A quina encontrou a quina. "
+                + "O lado livre da pedra passa a ser "
+                + "uma das pontas da mesa.",
+
+            "A compra trouxe uma pedra com encaixe. "
+                + "Você selecionou e jogou pelo lado de quina.",
+
+            "Duas batidas confirmam a passagem. "
+                + "O adversário recebe a vez de jogar.",
+
+            "Ficar sem pedras vence a rodada "
+                + "e rende uma tampinha. "
+                + "O placar registra as rodadas vencidas."
+        };
+
+        boolean last =
+            tutorialLesson == Lesson.LAST_STONE;
+
+        if (last) {
+            humanCaps = 1;
+            roundScored = true;
+
+            playerScoreView.setDisplayedScore(humanCaps);
+            playRoundVictorySound();
+        }
+
+        Actor target = last
+            ? playerScoreView
+            : tutorialLesson == Lesson.PASSING
+            ? opponentInfoView
+            : lastTutorialPlacementActor();
+
+        tutorialOverlay.showExplanation(
+            headings[tutorialLesson.ordinal()],
+            messages[tutorialLesson.ordinal()],
+            target
+        );
+
+        if (last) {
+            tutorialContinue(
+                "ENTENDER O RESULTADO",
+                () -> showTutorialResult(0)
+            );
+        } else {
+            Lesson next =
+                Lesson.values()[tutorialLesson.ordinal() + 1];
+
+            tutorialContinue(
+                "PRÓXIMA ETAPA",
+                () -> beginTutorialLesson(next)
+            );
+        }
+    }
+
+    private void showTutorialResult(int step) {
+        if (step >= 3) {
+            beginTutorialShop();
+            return;
+        }
+
+        String[] headings = {
+            "MESA FECHADA",
+            "E SE EMPATAR?",
+            "VENCER A PARTIDA"
+        };
+
+        String[] messages = {
+            "Quando os dois ficam sem jogada, a mesa fecha. "
+                + "A menor soma de pontos nas pedras da mão "
+                + "vence a rodada.",
+
+            "Se a contagem da mesa fechada empatar, "
+                + "ninguém ganha a tampinha. "
+                + "A rodada é repetida.",
+
+            "Cada rodada vencida vale uma tampinha. "
+                + "Quem alcançar a meta da partida primeiro vence. "
+                + "Agora vamos conhecer a loja."
+        };
+
+        tutorialOverlay.showExplanation(
+            headings[step],
+            messages[step],
+            step == 2 ? playerScoreView : null
+        );
+
+        tutorialContinue(
+            step == 2
+                ? "CONHECER A LOJA"
+                : "PRÓXIMA ETAPA",
+            () -> showTutorialResult(step + 1)
+        );
+    }
+
+    private void beginTutorialShop() {
+        tutorialAwaitingNext = true;
+        stage.cancelTouchFocus();
+
+        intervalView.openTutorial(
+            snack -> Gdx.app.postRunnable(() -> {
+                if (tutorialOverlay.getStage() != null
+                    && tutorialShopStep == 6) {
+                    showTutorialShopStep(7);
+                }
+            })
+        );
+
+        intervalView.resize(viewport);
+        showTutorialShopStep(0);
+    }
+
+    private void showTutorialShopStep(int step) {
+        tutorialShopStep = step;
+
+        Actor target = null;
+        String heading;
+        String message;
+
+        switch (step) {
+            case 0:
+                heading = "UMA PAUSA NO BALCÃO";
+                message =
+                    "Em alguns intervalos entre rodadas, "
+                        + "a loja abre para comprar petiscos. "
+                        + "Aqui vamos fazer um pedido de demonstração.";
+                break;
+
+            case 1:
+                heading = "SUAS MOEDAS";
+                message =
+                    "Vencer rodadas rende moedas "
+                        + "para gastar na loja. "
+                        + "Neste exemplo você recebeu seis moedas "
+                        + "para experimentar uma compra.";
+                target =
+                    intervalView.getTutorialBalanceTarget();
+                break;
+
+            case 2:
+                heading = "OLHO NO RELÓGIO";
+                message =
+                    "Na partida, o relógio limita a visita à loja. "
+                        + "No tutorial, ele fica pausado "
+                        + "para você ler com calma.";
+                target =
+                    intervalView.getTutorialTimerTarget();
+                break;
+
+            case 3:
+                heading = "OVO COLORIDO";
+                message =
+                    "No início da sua vez, antes de jogar ou cavar, "
+                        + "revele uma pedra aleatória do adversário "
+                        + "por cinco segundos. Só você vê.";
+                target =
+                    intervalView.getTutorialSnackTarget(Snack.OVO);
+                break;
+
+            case 4:
+                heading = "COXINHA";
+                message =
+                    "No início da sua vez, antes de jogar ou cavar, "
+                        + "escolha uma pedra da mão para trocar "
+                        + "por uma pedra aleatória da cava.";
+                target =
+                    intervalView.getTutorialSnackTarget(Snack.COXINHA);
+                break;
+
+            case 5:
+                heading = "TORRESMO";
+                message =
+                    "Sem encaixe, ative antes de cavar. "
+                        + "Você retira uma pedra. "
+                        + "Se ela não encaixar, sua vez termina.";
+                target =
+                    intervalView.getTutorialSnackTarget(Snack.TORRESMO);
+                break;
+
+            case 6:
+                intervalView.showTutorialOrder(Snack.OVO);
+
+                tutorialOverlay.showStep(
+                    "FAÇA UM PEDIDO",
+                    "Confira o efeito e o preço. "
+                        + "Toque em COMPRAR "
+                        + "para usar as moedas deste exemplo.",
+                    intervalView.getTutorialOrderTarget()
+                );
+                return;
+
+            case 7:
+                heading = "PEDIDO CONFIRMADO";
+                message =
+                    "Você pode comprar um petisco por intervalo. "
+                        + "Ele fica reservado para a próxima rodada.";
+                target =
+                    intervalView.getTutorialOrderTarget();
+                break;
+
+            case 8:
+                intervalView.setVisible(false);
+                gameHud.setVisible(true);
+                tilesLayer.setVisible(true);
+
+                roundSnack = Snack.OVO;
+                snackUsed = false;
+
+                showRoundSnack();
+                layoutSideControls();
+
+                heading = "SEU PETISCO NA MESA";
+                message =
+                    "Na sua vez, toque em qualquer lugar desta faixa "
+                        + "para ativar o petisco, "
+                        + "quando o efeito estiver disponível.";
+
+                target = snackActionView.findActor(
+                    "barra-petisco"
+                );
+                break;
+
+            case 9:
+                snackUsed = true;
+                snackActionView.showUsedEgg();
+
+                heading = "JÁ FOI USADO";
+                message =
+                    "Depois do uso, toda a faixa fica cinza. "
+                        + "Esse petisco não pode ser ativado "
+                        + "novamente na rodada.";
+
+                target = snackActionView.findActor(
+                    "barra-petisco"
+                );
+                break;
+
+            default:
+                heading = "PRONTO PARA A MESA!";
+                message =
+                    "Você já conhece as jogadas, o placar e os petiscos. "
+                        + "Volte ao menu para criar uma mesa "
+                        + "ou entrar com o código de outra pessoa.";
+                break;
+        }
+
+        tutorialOverlay.showExplanation(
+            heading, message, target
+        );
+
+        if (step >= 10) {
+            tutorialContinue(
+                "FINALIZAR",
+                this::finishTutorial
+            );
+        } else {
+            tutorialContinue(
+                step == 9
+                    ? "CONCLUIR"
+                    : "PRÓXIMA ETAPA",
+                () -> showTutorialShopStep(step + 1)
+            );
+        }
+    }
+
+    private void finishTutorial() {
+        gameSettings.setTutorialCompleted(true);
+
+        stage.cancelTouchFocus();
+        intervalView.setVisible(false);
+        tutorialOverlay.setVisible(false);
+
+        tutorialExitAction.run();
     }
 }

@@ -73,6 +73,8 @@ public class DesceUmaGame extends Game {
 
     private volatile boolean primeiroQuadroPronto;
 
+    private MatchScreen tutorialScreen;
+
     public boolean isPrimeiroQuadroPronto() {
         return primeiroQuadroPronto;
     }
@@ -86,8 +88,30 @@ public class DesceUmaGame extends Game {
         menuMusic = Gdx.audio.newMusic(Gdx.files.internal("audio/samba-menu-loop.ogg"));
         menuMusic.setLooping(true);
         openingScreen = new OpeningScreen(() -> Gdx.app.postRunnable(this::showPairing));
+        openingScreen.setOnTutorial(() -> Gdx.app.postRunnable(this::showTutorial));
         setScreen(openingScreen);
         tableAmbience = new TableAmbience(gameSettings);
+    }
+
+    private void showTutorial() {
+        if (tutorialScreen != null) {
+            return;
+        }
+
+        tutorialScreen = new MatchScreen(() -> Gdx.app.postRunnable(this::leaveTutorial), this::playUiClickSound, null, null, true);
+        setScreen(tutorialScreen);
+    }
+
+    private void leaveTutorial() {
+        MatchScreen previous = tutorialScreen;
+
+        if (previous == null || getScreen() != previous) {
+            return;
+        }
+
+        setScreen(openingScreen);
+        tutorialScreen = null;
+        previous.dispose();
     }
 
     private void showPairing() {
@@ -852,10 +876,8 @@ public class DesceUmaGame extends Game {
         atualizarStreaming();
         updateMenuMusic();
         GameAudio.update();
-        boolean mesaAtiva = matchScreen != null
-                && getScreen() == matchScreen
-                && audioInForeground
-                && matchScreen.isTableAmbienceAllowed();
+        MatchScreen currentMatch = getScreen() == matchScreen ? matchScreen : getScreen() == tutorialScreen ? tutorialScreen : null;
+        boolean mesaAtiva = currentMatch != null && audioInForeground && currentMatch.isTableAmbienceAllowed();
 
         tableAmbience.update(Gdx.graphics.getDeltaTime(), mesaAtiva);
         primeiroQuadroPronto = true;
@@ -959,6 +981,10 @@ public class DesceUmaGame extends Game {
 
         if (matchScreen != null) {
             matchScreen.dispose();
+        }
+
+        if (tutorialScreen != null) {
+            tutorialScreen.dispose();
         }
 
         GameAudio.dispose();

@@ -45,6 +45,7 @@ public class OpeningScreen extends ScreenAdapter {
     private boolean aberturaAnimada;
     private final BitmapFont signatureFont;
     private final Label signatureLabel;
+    private Actor tutorialButton;
 
     public OpeningScreen(Runnable onEnter) {
         stage = new Stage(new ExtendViewport(WIDTH, HEIGHT));
@@ -115,7 +116,20 @@ public class OpeningScreen extends ScreenAdapter {
         stage.addActor(signatureLabel);
     }
 
+    public void setOnTutorial(Runnable onTutorial) {
+        if (tutorialButton != null) {
+            tutorialButton.remove();
+        }
+
+        tutorialButton = buttons.createTutorialButton(onTutorial);
+        stage.addActor(tutorialButton);
+    }
+
     private void startLoading(Runnable onEnter) {
+        if (tutorialButton != null) {
+            tutorialButton.setVisible(false);
+        }
+
         enterButton.setVisible(false);
         settingsButton.setVisible(false);
         loadingGroup.setVisible(true);
@@ -241,6 +255,10 @@ public class OpeningScreen extends ScreenAdapter {
         for (Image cap : loadingCaps) {
             cap.clearActions();
             cap.setY(HEIGHT - 718f - cap.getHeight());
+        }
+
+        if (tutorialButton != null) {
+            tutorialButton.setVisible(true);
         }
     }
 

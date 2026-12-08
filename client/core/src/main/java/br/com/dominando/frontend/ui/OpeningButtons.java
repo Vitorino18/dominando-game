@@ -41,15 +41,42 @@ public class OpeningButtons implements Disposable {
             generator.dispose();
         }
 
-        clickSound = GameAudio.newSound(
-            Gdx.files.internal("audio/clique-botao.wav")
-        );
+        clickSound = GameAudio.newSound(Gdx.files.internal("audio/clique-botao.wav"));
     }
 
     private void playClickSound() {
         if (gameSettings.isSoundEffectsEnabled()) {
             GameAudio.play(clickSound, 1f);
         }
+    }
+
+    public TextButton createTutorialButton(Runnable onClick) {
+        Pixmap pixmap = new Pixmap(500, 96, Pixmap.Format.RGBA8888);
+
+        pixmap.setColor(brown);
+        fillRoundedRectangle(pixmap, 0, 0, 500, 96, 18);
+        pixmap.setColor(Color.valueOf("F0DCB2"));
+        fillRoundedRectangle(pixmap, 4, 4, 492, 88, 14);
+
+        TextButton.TextButtonStyle style = new TextButton.TextButtonStyle();
+
+        style.font = font;
+        style.fontColor = brown;
+        style.downFontColor = Color.valueOf("234730");
+        style.up = createDrawable(pixmap);
+
+        TextButton button = new TextButton("APRENDER A JOGAR", style);
+        button.setBounds(710f, 136f, 500f, 96f);
+
+        button.addListener(new ClickListener() {
+            @Override
+            public void clicked(InputEvent event, float x, float y) {
+                playClickSound();
+                onClick.run();
+            }
+        });
+
+        return button;
     }
 
     public TextButton createEnterButton(Runnable onClick) {
