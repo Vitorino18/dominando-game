@@ -35,7 +35,7 @@ public class PartidaGeral {
     private MotivoEncerramento motivoEncerramento;
 
 
-    private static final int LIMITE_VITORIAS = 5;
+    private static final int LIMITE_VITORIAS = 3;
 
     public static final int DURACAO_PREPARACAO_SEGUNDOS = 15;
 
