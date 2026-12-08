@@ -120,9 +120,14 @@ public class PairingScreen extends ScreenAdapter {
         rightTexture = addAsset("textura-verde.png", 960f, 0f, 960f, HEIGHT);
         rightTexture.setScaling(Scaling.stretch);
 
+        Image cupMark = addAsset("marca-copo.png", 1515f, 475f, 350f, 350f);
+        cupMark.setScaling(Scaling.fit);
+        cupMark.setColor(1f, 1f, 1f, 0.10f);
+
         divider = addSolid(brown, 960f, 0f, 6f, HEIGHT);
 
-        addAsset("titulo-escolha-mesa.png", 1160f, 48f, 561f, 187f);
+        Image pairingTitle = addAsset("titulo-puxa-cadeira.png", 1080f, 40f, 720f, 200f);
+        pairingTitle.setScaling(Scaling.fit);
 
         addLabel("SEU NOME", labelFont, cream, 1130f, 264f, 620f, 30f, Align.left);
         nameField = createInput("Digite seu nome", 1130f, 306f);
