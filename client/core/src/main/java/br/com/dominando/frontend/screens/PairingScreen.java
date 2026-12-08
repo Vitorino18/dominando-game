@@ -20,7 +20,6 @@ import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
 import com.badlogic.gdx.utils.Align;
 import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.ScreenUtils;
-import br.com.dominando.frontend.ui.GameViewport;
 import com.badlogic.gdx.Input;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.InputListener;
@@ -28,13 +27,16 @@ import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.actions.Actions;
 import com.badlogic.gdx.utils.Scaling;
 import com.badlogic.gdx.audio.Sound;
+import com.badlogic.gdx.Application.ApplicationType;
 
 import br.com.dominando.frontend.settings.GameSettings;
-
 import br.com.dominando.frontend.audio.GameAudio;
-
 import br.com.dominando.frontend.network.ClienteJogo;
+import br.com.dominando.frontend.ui.GameViewport;
+
 import io.grpc.Status;
+
+import java.util.Locale;
 
 public class PairingScreen extends ScreenAdapter {
 
@@ -94,6 +96,31 @@ public class PairingScreen extends ScreenAdapter {
     private Image loadingDimmer;
     private Image errorDimmer;
 
+    private final Group pairingContent = new Group();
+    private final Image logoImage;
+    private final Image pairingTitle;
+
+    private float pairingBaseY;
+    private volatile int keyboardHeightPixels;
+
+    private final TextButton backButton;
+
+    private final Input.KeyboardHeightObserver keyboardObserver =
+        new Input.KeyboardHeightObserver() {
+            @Override
+            public void onKeyboardHeightChanged(int height) {}
+
+            @Override
+            public void onKeyboardShow(int height) {
+                keyboardHeightPixels = Math.max(0, height);
+            }
+
+            @Override
+            public void onKeyboardHide() {
+                keyboardHeightPixels = 0;
+            }
+        };
+
     public PairingScreen(Runnable onBack, ClienteJogo clienteJogo, SalaListener onSalaConectada) {
         this.clienteJogo = clienteJogo;
         this.onSalaConectada = onSalaConectada;
@@ -101,6 +128,7 @@ public class PairingScreen extends ScreenAdapter {
         clickSound = GameAudio.newSound(Gdx.files.internal("audio/clique-botao.wav"));
 
         stage = new Stage(viewport);
+        stage.getRoot().setTouchable(Touchable.enabled);
 
         labelFont = createFont("fonts/NunitoSans-SemiBold.ttf", 22);
         inputFont = createFont("fonts/NunitoSans-SemiBold.ttf", 28);
@@ -113,7 +141,7 @@ public class PairingScreen extends ScreenAdapter {
         backgroundImage = addAsset("fundo-engradados.png", 0f, 0f, WIDTH, HEIGHT);
         backgroundImage.setScaling(Scaling.fill);
 
-        addAsset("logo-desce-uma.png", 145f, 64f, 649.822f, 473f);
+        logoImage = addAsset("logo-desce-uma.png", 145f, 64f, 649.822f, 473f);
 
         rightBackground = addSolid(green, 960f, 0f, 960f, HEIGHT);
 
@@ -126,10 +154,10 @@ public class PairingScreen extends ScreenAdapter {
 
         divider = addSolid(brown, 960f, 0f, 6f, HEIGHT);
 
-        Image pairingTitle = addAsset("titulo-puxa-cadeira.png", 1080f, 40f, 720f, 200f);
+        pairingTitle = addAsset("titulo-puxa-cadeira.png", 1080f, 40f, 720f, 200f);
         pairingTitle.setScaling(Scaling.fit);
 
-        addLabel("SEU NOME", labelFont, cream, 1130f, 264f, 620f, 30f, Align.left);
+        Label nameLabel = addLabel("SEU NOME", labelFont, cream, 1130f, 264f, 620f, 30f, Align.left);
         nameField = createInput("Digite seu nome", 1130f, 306f);
         nameErrorFont = createFont("fonts/NunitoSans-ExtraBold.ttf", 22);
         nameError = addLabel("Esse nome não foi aceito. Tente outro", nameErrorFont, cream, 1130f, 422f, 620f, 30f, Align.left);
@@ -161,9 +189,55 @@ public class PairingScreen extends ScreenAdapter {
         feedback = addLabel("", labelFont, cream,1070f, 968f, 740f, 64f, Align.center);
         feedback.setWrap(true);
 
+        pairingContent.setTransform(false);
+
+        for (Actor actor : new Actor[] {
+            cupMark, pairingTitle, nameLabel, nameField, nameError,
+            createButton, separatorImage, separatorLabel, codeLabel,
+            codeField, codeError, joinButton, feedback
+        }) {
+            pairingContent.addActor(actor);
+        }
+
+        stage.addActor(pairingContent);
+
+        TextButton.TextButtonStyle backStyle = new TextButton.TextButtonStyle();
+
+        backStyle.font = labelFont;
+        backStyle.fontColor = brown;
+        backStyle.downFontColor = green;
+        backStyle.pressedOffsetY = -1f;
+
+        backButton = new TextButton("VOLTAR", backStyle);
+        backButton.getLabel().setFontScale(1.1f);
+        backButton.addListener(new ChangeListener() {
+            @Override
+            public void changed(ChangeEvent event, Actor actor) {
+                finishTyping();
+                playClickSound();
+                onBack.run();
+            }
+        });
+
+        stage.addActor(backButton);
+
         ChangeListener inputListener = new ChangeListener() {
             @Override
             public void changed(ChangeEvent event, Actor actor) {
+                if (actor == codeField) {
+                    String original = codeField.getText();
+                    String uppercase = original.toUpperCase(Locale.ROOT);
+
+                    if (!original.equals(uppercase)) {
+                        int cursor = codeField.getCursorPosition();
+
+                        codeField.setText(uppercase);
+                        codeField.setCursorPosition(
+                            Math.min(cursor, uppercase.length())
+                        );
+                    }
+                }
+
                 feedback.setText("");
 
                 if (actor == codeField && codeError.isVisible()) {
@@ -215,6 +289,15 @@ public class PairingScreen extends ScreenAdapter {
         });
 
         stage.addCaptureListener(new InputListener() {
+            @Override
+            public boolean touchDown(InputEvent event, float x, float y, int pointer, int button) {
+                if (event.getTarget() == stage.getRoot()) {
+                    finishTyping();
+                }
+
+                return false;
+            }
+
             @Override
             public boolean keyDown(InputEvent event, int keycode) {
                 if (keycode != Input.Keys.ESCAPE && keycode != Input.Keys.BACK) {
@@ -656,6 +739,7 @@ public class PairingScreen extends ScreenAdapter {
         place(codeField, 1130f, 698f + nameOffset, 620f, 108f);
         place(codeError, 1130f, 814f + nameOffset, 620f, 30f);
         place(joinButton, 1190f, 834f + nameOffset + codeOffset, 500f, 120f);
+        alignColumns();
     }
 
     private void fillRounded(Pixmap pixmap, int x, int y, int width, int height, int radius) {
@@ -691,6 +775,9 @@ public class PairingScreen extends ScreenAdapter {
         telaAtiva = true;
         Gdx.input.setInputProcessor(stage);
         Gdx.input.setCatchKey(Input.Keys.BACK, true);
+        if (Gdx.app.getType() == ApplicationType.Android) {
+            Gdx.input.setKeyboardHeightObserver(keyboardObserver);
+        }
     }
 
     @Override
@@ -698,6 +785,7 @@ public class PairingScreen extends ScreenAdapter {
         ScreenUtils.clear(cream);
         stage.getViewport().apply();
         stage.act(delta);
+        updateTypingLayout();
         stage.draw();
     }
 
@@ -710,30 +798,91 @@ public class PairingScreen extends ScreenAdapter {
         viewport.update(width, height, true);
         viewport.cover(backgroundImage);
 
-        rightBackground.setBounds(WIDTH / 2f, viewport.getBottom(), viewport.getWorldWidth() / 2f, viewport.getWorldHeight());
+        alignColumns();
 
-        rightTexture.setBounds(rightBackground.getX(), rightBackground.getY(), rightBackground.getWidth(), rightBackground.getHeight());
-
-        divider.setBounds(WIDTH / 2f, viewport.getBottom(), 6f, viewport.getWorldHeight());
+        backButton.setBounds(viewport.getLeft() + 32f, viewport.getBottom() + viewport.getWorldHeight() - 112f, 184f, 80f);
 
         viewport.cover(loadingDimmer);
         viewport.cover(errorDimmer);
+    }
+
+    private void alignColumns() {
+        float visibleWidth = viewport.getWorldWidth();
+        float visibleHeight = viewport.getWorldHeight();
+
+        if (visibleWidth <= 0f || visibleHeight <= 0f) {
+            return;
+        }
+
+        float halfWidth = visibleWidth / 2f;
+        float middleX = viewport.getLeft() + halfWidth;
+        float centerY = viewport.getBottom() + visibleHeight / 2f;
+
+        float leftCenter = middleX - halfWidth / 2f;
+        float rightCenter = middleX + halfWidth / 2f;
+
+        rightBackground.setBounds(middleX, viewport.getBottom(), halfWidth, visibleHeight);
+        rightTexture.setBounds(middleX, viewport.getBottom(), halfWidth, visibleHeight);
+        divider.setBounds(middleX - 3f, viewport.getBottom(), 6f, visibleHeight);
+        logoImage.setPosition(leftCenter - logoImage.getWidth() / 2f, viewport.getBottom() + visibleHeight - 64f - logoImage.getHeight());
+
+        float titleWidth = Math.min(900f, halfWidth - 160f);
+        float titleHeight = titleWidth / 3f;
+
+        pairingTitle.setBounds(WIDTH * 0.75f - titleWidth / 2f, 950f - titleHeight / 2f, titleWidth, titleHeight);
+
+        float contentTop = pairingTitle.getY() + pairingTitle.getHeight();
+        float contentBottom = joinButton.getY();
+
+        pairingBaseY = centerY - (contentTop + contentBottom) / 2f;
+        pairingContent.setPosition(rightCenter - WIDTH * 0.75f, pairingBaseY);
+
+        updateTypingLayout();
+    }
+
+    private void updateTypingLayout() {
+        float shift = 0f;
+        Actor focused = stage.getKeyboardFocus();
+
+        if (keyboardHeightPixels > 0 && (focused == nameField || focused == codeField) && viewport.getScreenHeight() > 0) {
+
+            float unitsPerPixel = viewport.getWorldHeight() / viewport.getScreenHeight();
+            float keyboardTop = viewport.getBottom() + keyboardHeightPixels * unitsPerPixel;
+            float fieldBottom = focused.getY() + pairingBaseY;
+
+            shift = Math.max(0f, keyboardTop + 24f - fieldBottom);
+
+            float visibleTop = viewport.getBottom() + viewport.getWorldHeight();
+            float maxShift = Math.max(0f, visibleTop - 24f - (fieldBottom + focused.getHeight()));
+
+            shift = Math.min(shift, maxShift);
+        }
+
+        pairingContent.setY(pairingBaseY + shift);
     }
 
     @Override
     public void hide() {
         telaAtiva = false;
         tentativaSala++;
+
         createLoading.clearActions();
         createLoading.setVisible(false);
 
         if (Gdx.input.getInputProcessor() == stage) {
+            if (Gdx.app.getType() == ApplicationType.Android) {
+                Gdx.input.setKeyboardHeightObserver(null);
+            }
+
             finishTyping();
             Gdx.input.setInputProcessor(null);
             Gdx.input.setCatchKey(Input.Keys.BACK, false);
         }
 
         tableErrorDialog.setVisible(false);
+
+        keyboardHeightPixels = 0;
+        pairingContent.setY(pairingBaseY);
     }
 
     @Override
