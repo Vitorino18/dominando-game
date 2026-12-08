@@ -51,32 +51,39 @@ public class OpeningButtons implements Disposable {
     }
 
     public TextButton createTutorialButton(Runnable onClick) {
-        Pixmap pixmap = new Pixmap(500, 96, Pixmap.Format.RGBA8888);
-
-        pixmap.setColor(brown);
-        fillRoundedRectangle(pixmap, 0, 0, 500, 96, 18);
-        pixmap.setColor(Color.valueOf("F0DCB2"));
-        fillRoundedRectangle(pixmap, 4, 4, 492, 88, 14);
-
         TextButton.TextButtonStyle style = new TextButton.TextButtonStyle();
 
         style.font = font;
         style.fontColor = brown;
-        style.downFontColor = Color.valueOf("234730");
-        style.up = createDrawable(pixmap);
+        style.up = createTutorialBackground(false);
+        style.down = createTutorialBackground(true);
+        style.pressedOffsetY = -2f;
 
-        TextButton button = new TextButton("APRENDER A JOGAR", style);
-        button.setBounds(710f, 136f, 500f, 96f);
-
+        TextButton button = new TextButton("APRENDA A JOGAR", style);
+        button.getLabel().setFontScale(0.86f);
+        button.setBounds(765f, 166f, 390f, 72f);
         button.addListener(new ClickListener() {
             @Override
-            public void clicked(InputEvent event, float x, float y) {
+            public void clicked(InputEvent event, float x, float y){
                 playClickSound();
                 onClick.run();
             }
         });
 
         return button;
+    }
+
+    private TextureRegionDrawable createTutorialBackground(boolean pressed){
+        Pixmap pixmap = new Pixmap(390, 72, Pixmap.Format.RGBA8888);
+        pixmap.setColor(brown);
+
+        fillRoundedRectangle(pixmap, 0, 0, 390, 72, 12);
+
+        pixmap.setColor(Color.valueOf(pressed ? "DFC795" : "F0DCB2"));
+
+        fillRoundedRectangle(pixmap, 3, 3, 384, 66, 9);
+
+        return createDrawable(pixmap);
     }
 
     public TextButton createEnterButton(Runnable onClick) {

@@ -13,6 +13,7 @@ import br.com.dominando.frontend.screens.PairingScreen;
 import br.com.dominando.frontend.screens.WaitingScreen;
 import br.com.dominando.frontend.screens.MatchIntroScreen;
 import br.com.dominando.frontend.screens.MatchScreen;
+import br.com.dominando.frontend.screens.GameModesScreen;
 
 import br.com.dominando.frontend.audio.GameAudio;
 import br.com.dominando.frontend.audio.TableAmbience;
@@ -37,6 +38,7 @@ public class DesceUmaGame extends Game {
     private WaitingScreen waitingScreen;
     private MatchIntroScreen matchIntroScreen;
     private MatchScreen matchScreen;
+    private GameModesScreen gameModesScreen;
 
     private GameSettings gameSettings;
     private Music menuMusic;
@@ -87,10 +89,21 @@ public class DesceUmaGame extends Game {
         uiClickSound = GameAudio.newSound(Gdx.files.internal("audio/clique-botao.wav"));
         menuMusic = Gdx.audio.newMusic(Gdx.files.internal("audio/samba-menu-loop.ogg"));
         menuMusic.setLooping(true);
-        openingScreen = new OpeningScreen(() -> Gdx.app.postRunnable(this::showPairing));
+        openingScreen = new OpeningScreen(() -> Gdx.app.postRunnable(this::showGameModes));
         openingScreen.setOnTutorial(() -> Gdx.app.postRunnable(this::showTutorial));
         setScreen(openingScreen);
         tableAmbience = new TableAmbience(gameSettings);
+    }
+
+    private void showGameModes() {
+        if (gameModesScreen == null) {
+            gameModesScreen = new GameModesScreen(
+                () -> Gdx.app.postRunnable(this::showOpening),
+                () -> Gdx.app.postRunnable(this::showPairing),
+                this::playUiClickSound);
+        }
+
+        setScreen(gameModesScreen);
     }
 
     private void showTutorial() {
@@ -126,7 +139,9 @@ public class DesceUmaGame extends Game {
         heartbeatConfirmado = false;
 
         if (pairingScreen == null) {
-            pairingScreen = new PairingScreen(() -> Gdx.app.postRunnable(this::showOpening), clienteJogo, this::showWaiting);
+            pairingScreen = new PairingScreen(
+                () -> Gdx.app.postRunnable(this::showGameModes), clienteJogo, this::showWaiting
+            );
         }
 
         setScreen(pairingScreen);
@@ -918,6 +933,7 @@ public class DesceUmaGame extends Game {
         float level = 0f;
 
         if (currentScreen == openingScreen
+            || currentScreen == gameModesScreen
             || currentScreen == pairingScreen
             || currentScreen == waitingScreen) {
             level = 1f;
@@ -985,6 +1001,10 @@ public class DesceUmaGame extends Game {
 
         if (tutorialScreen != null) {
             tutorialScreen.dispose();
+        }
+
+        if (gameModesScreen != null) {
+            gameModesScreen.dispose();
         }
 
         GameAudio.dispose();
