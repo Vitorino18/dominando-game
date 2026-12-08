@@ -242,7 +242,7 @@ public class OpeningScreen extends ScreenAdapter {
         float visibleHeight = stage.getViewport().getWorldHeight();
 
         backgroundImage.setBounds((WIDTH - visibleWidth) / 2f, (HEIGHT - visibleHeight) / 2f, visibleWidth, visibleHeight);
-        settingsButton.setPosition((WIDTH + visibleWidth) / 2f - 156f, (HEIGHT + visibleHeight) / 2f - 144f);
+        settingsButton.setPosition((WIDTH + visibleWidth) / 2f - 164f, (HEIGHT + visibleHeight) / 2f - 156f);
         signatureLabel.setPosition((WIDTH + visibleWidth) / 2f - signatureLabel.getWidth() - 60f, (HEIGHT - visibleHeight) / 2f + 32f);
     }
 
