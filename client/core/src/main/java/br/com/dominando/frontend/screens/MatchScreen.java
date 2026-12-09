@@ -15,7 +15,6 @@ import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
 import com.badlogic.gdx.utils.Align;
 import com.badlogic.gdx.utils.ScreenUtils;
-import br.com.dominando.frontend.ui.GameViewport;
 import com.badlogic.gdx.utils.Scaling;
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
@@ -31,7 +30,6 @@ import com.badlogic.gdx.scenes.scene2d.actions.SequenceAction;
 import com.badlogic.gdx.audio.Music;
 import com.badlogic.gdx.audio.Sound;
 import com.badlogic.gdx.math.Vector2;
-import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
 
 import br.com.dominando.frontend.settings.GameSettings;
 import br.com.dominando.frontend.ui.OpeningDialogs;
@@ -56,6 +54,8 @@ import br.com.dominando.frontend.ui.TableImpact;
 import br.com.dominando.frontend.match.TutorialScenarios;
 import br.com.dominando.frontend.match.TutorialScenarios.Lesson;
 import br.com.dominando.frontend.ui.TutorialOverlay;
+import br.com.dominando.frontend.ui.GameViewport;
+import br.com.dominando.frontend.ui.OpeningButtons;
 
 import br.com.dominando.grpc.EstadoJogoResponse;
 import br.com.dominando.grpc.JogadorMensagem;
@@ -147,7 +147,7 @@ public class MatchScreen extends ScreenAdapter {
     private int opponentCaps;
 
     private final OpeningDialogs matchSettings;
-    private final Texture matchSettingsIcon;
+    private final OpeningButtons matchButtons;
     private final CavaView dealCavaView;
     private final PassButton passButton;
 
@@ -255,6 +255,13 @@ public class MatchScreen extends ScreenAdapter {
     private boolean tutorialOpponentScheduled;
     private int tutorialShopStep = -1;
 
+    private List<PecaMensagem> onlineLastMoveBoard;
+    private int onlineLastMoveRound = -1;
+    private boolean animatingLastOnlineStone;
+    private Runnable afterLastOnlineStone;
+
+    private boolean onlineShowingEndNotice;
+
     public MatchScreen(Runnable onLeaveMatch, Runnable onUiClick) {
         this(onLeaveMatch, onUiClick, null, null);
     }
@@ -328,6 +335,96 @@ public class MatchScreen extends ScreenAdapter {
             && stage.getActors().peek() == hudLayer
             && onlineTorresmoAnimation == null
             && tempoPreparacaoOnlineRestante() > 0f;
+    }
+
+    private boolean mostrarAvisoEncerramentoOnline(
+        EstadoJogoResponse anterior,
+        EstadoJogoResponse estado,
+        JogadorMensagem local,
+        JogadorMensagem adversario
+    ) {
+        if (anterior == null
+            || !entranceFinished
+            || suppressImpactAfterReconnect
+            || anterior.getFase() != FasePartidaMensagem.EM_ANDAMENTO
+            || estado.getMotivoEncerramento()
+            == MotivoEncerramentoMensagem.DESCONEXAO) {
+            return false;
+        }
+
+        String vencedor = vencedorRodadaOnline(anterior, estado);
+
+        if (vencedor == null) {
+            return false;
+        }
+
+        final boolean venceu = onlinePlayerName.equals(vencedor);
+
+        boolean mesmoFimDeRodada =
+            estado.getNumeroRodada() == anterior.getNumeroRodada()
+                && (estado.getCompeticaoEncerrada()
+                || estado.getFase()
+                == FasePartidaMensagem.LOJA_PETISCOS);
+
+        boolean mesaFechada = mesmoFimDeRodada
+            && local.getQuantidadePecas() > 0
+            && adversario.getQuantidadePecas() > 0;
+
+        // Se a mão final está disponível e alguém zerou,
+        // mantém a animação de batida que já temos.
+        if (mesmoFimDeRodada && !mesaFechada) {
+            return false;
+        }
+
+        int moedasAntes = local.getPontosPetiscos();
+
+        for (JogadorMensagem jogador : anterior.getJogadoresList()) {
+            if (onlinePlayerName.equals(jogador.getNome())) {
+                moedasAntes = jogador.getPontosPetiscos();
+                break;
+            }
+        }
+
+        final int moedas = Math.max(
+            0, local.getPontosPetiscos() - moedasAntes
+        );
+
+        onlineShowingEndNotice = true;
+        onlineShowingResult = true;
+
+        bloquearInteracaoOnline();
+        onlineHandsView.setVisible(false);
+        cavaView.setVisible(false);
+
+        roundResultView.clearActions();
+        roundResultView.showOnlineRoundNotice(mesaFechada, venceu);
+
+        roundResultView.addAction(Actions.sequence(
+            Actions.delay(3f),
+            Actions.run(() -> {
+                if (!onlineShowingEndNotice) {
+                    return;
+                }
+
+                onlineShowingEndNotice = false;
+
+                if (estado.getCompeticaoEncerrada()) {
+                    mostrarFinalOnline(
+                        local.getVitorias(),
+                        adversario.getVitorias()
+                    );
+                } else {
+                    mostrarRodadaOnline(
+                        venceu,
+                        local.getVitorias(),
+                        adversario.getVitorias(),
+                        moedas
+                    );
+                }
+            })
+        ));
+
+        return true;
     }
 
     public void confirmarUsoTorresmoOnline(int rodada, String resultado) {
@@ -794,10 +891,7 @@ public class MatchScreen extends ScreenAdapter {
         }
     }
 
-    private void mostrarFinalOnline(
-        int minhasTampinhas,
-        int tampinhasAdversario
-    ) {
+    private void mostrarFinalOnline(int minhasTampinhas, int tampinhasAdversario) {
         onlineShowingResult = false;
         onlineFinalShown = true;
 
@@ -834,19 +928,14 @@ public class MatchScreen extends ScreenAdapter {
         hudLayer.toFront();
         roundResultView.toFront();
 
-        if (onlineState.getMotivoEncerramento()
-            == MotivoEncerramentoMensagem.DESCONEXAO) {
-
-            roundResultView.showOnlineDisconnection(
-                minhasTampinhas,
-                tampinhasAdversario
-            );
+        if (onlineState.getMotivoEncerramento() == MotivoEncerramentoMensagem.DESCONEXAO) {
+            roundResultView.showOnlineDisconnection(minhasTampinhas, tampinhasAdversario);
         } else {
-            roundResultView.showOnlineMatchWinner(
-                onlinePlayerName.equals(onlineState.getCampeao()),
-                minhasTampinhas,
-                tampinhasAdversario
-            );
+            if (onlinePlayerName.equals(onlineState.getCampeao())) {
+                tableImpact.victoryPulse();
+            }
+
+            roundResultView.showOnlineMatchWinner(onlinePlayerName.equals(onlineState.getCampeao()), minhasTampinhas, tampinhasAdversario);
         }
     }
 
@@ -1042,19 +1131,8 @@ public class MatchScreen extends ScreenAdapter {
         gameHud.addActor(snackActionView);
 
         matchSettings = new OpeningDialogs(gameSettings, () -> {}, onLeaveMatch);
-        matchSettingsIcon = new Texture(Gdx.files.internal("ui/icons/engrenagem-partida.png"));
-        matchSettingsIcon.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
-
-        settingsButton = new ImageButton(
-            new TextureRegionDrawable(new TextureRegion(matchSettingsIcon))
-        );
-        settingsButton.getImageCell().size(48f, 48f);
-        settingsButton.setBounds(1776f, HEIGHT - 48f - 96f, 96f, 96f);
-        settingsButton.addListener(new ClickListener() {
-            @Override
-            public void clicked(InputEvent event, float x, float y) {onUiClick.run();matchSettings.open(stage);
-            }});
-
+        matchButtons = new OpeningButtons();
+        settingsButton = matchButtons.createSettingsButton(() -> matchSettings.open(stage));
         gameHud.addActor(settingsButton);
 
         controlsFont = createControlsFont();
@@ -1163,7 +1241,11 @@ public class MatchScreen extends ScreenAdapter {
         return before > 0 && after == before - 1 ? after : -1;
     }
 
-    private void atualizarMesaOnline(List<PecaMensagem> mesa, int stonesRemaining) {
+    private void atualizarMesaOnline(
+        List<PecaMensagem> mesa,
+        int stonesRemaining,
+        boolean localMove
+    ) {
         if (onlineTable.equals(mesa)) {
             return;
         }
@@ -1218,7 +1300,12 @@ public class MatchScreen extends ScreenAdapter {
 
         if (animar) {
             applyChainLayout(poses, novaPeca);
-            animarJogadaOnline(chainActors.get(novaPeca), poses.get(novaPeca), stonesRemaining);
+            animarJogadaOnline(
+                chainActors.get(novaPeca),
+                poses.get(novaPeca),
+                stonesRemaining,
+                localMove
+            );
         } else {
             for (Map.Entry<Placement, DominoTile> entry : chainActors.entrySet()) {
                 poses.get(entry.getKey()).applyTo(entry.getValue());
@@ -1230,7 +1317,12 @@ public class MatchScreen extends ScreenAdapter {
 
     }
 
-    private void animarJogadaOnline(DominoTile tile, Pose destino, int stonesRemaining) {
+    private void animarJogadaOnline(
+        DominoTile tile,
+        Pose destino,
+        int stonesRemaining,
+        boolean localMove
+    ) {
         float duration = CHAIN_MOVE_DURATION;
         final int roundNumber = onlineState.getNumeroRodada();
 
@@ -1246,11 +1338,16 @@ public class MatchScreen extends ScreenAdapter {
                     && onlineState.getNumeroRodada() == roundNumber
                     && !suppressImpactAfterReconnect
                     && isTableAmbienceAllowed()) {
-                    tableImpact.hit(stonesRemaining);
+                    tableImpact.hit(stonesRemaining, localMove);
                 }
 
                 movingStone = false;
-                aplicarEstadoOnline(onlineState);
+
+                if (animatingLastOnlineStone) {
+                    finishLastOnlineStone();
+                } else {
+                    aplicarEstadoOnline(onlineState);
+                }
             })
         ));
     }
@@ -1474,6 +1571,38 @@ public class MatchScreen extends ScreenAdapter {
             return;
         }
 
+        if (onlineShowingEndNotice) {
+            if (estado.getMotivoEncerramento()
+                != MotivoEncerramentoMensagem.DESCONEXAO) {
+                return;
+            }
+
+            onlineShowingEndNotice = false;
+            roundResultView.clearActions();
+        }
+
+        if (animatingLastOnlineStone) {
+            if (estado.getMotivoEncerramento()
+                != MotivoEncerramentoMensagem.DESCONEXAO) {
+                return;
+            }
+
+            animatingLastOnlineStone = false;
+            afterLastOnlineStone = null;
+        }
+
+        if (!onlineShowingResult
+            && animateLastOnlineStone(anterior, estado, local, adversario)) {
+            return;
+        }
+
+        if (!onlineShowingResult
+            && mostrarAvisoEncerramentoOnline(
+            anterior, estado, local, adversario
+        )) {
+            return;
+        }
+
         if (estado.getCompeticaoEncerrada()) {
             mostrarFinalOnline(local.getVitorias(), adversario.getVitorias());
             return;
@@ -1512,7 +1641,15 @@ public class MatchScreen extends ScreenAdapter {
         }
 
         int stonesRemaining = stonesRemainingForImpact(anterior, estado);
-        atualizarMesaOnline(estado.getPecasMesaList(), stonesRemaining);
+
+        boolean localMove = anterior != null
+            && onlinePlayerName.equals(anterior.getJogadorDaVez());
+
+        atualizarMesaOnline(
+            estado.getPecasMesaList(),
+            stonesRemaining,
+            localMove
+        );
 
         if (onlineConnectionMessage == null && estado != anterior) {
             suppressImpactAfterReconnect = false;
@@ -1707,8 +1844,24 @@ public class MatchScreen extends ScreenAdapter {
 
         PecaMensagem peca = onlineState.getMinhaMao(index);
 
-        if (criarPreviaOnline(peca, side) == null) {
+        Placement placement = criarPreviaOnline(peca, side);
+
+        if (placement == null) {
             return;
+        }
+
+        onlineLastMoveBoard = null;
+        onlineLastMoveRound = -1;
+
+        if (onlineState.getMinhaMaoCount() == 1) {
+            onlineLastMoveBoard = new ArrayList<>(onlineState.getPecasMesaList());
+
+            PecaMensagem lastStone = peca.toBuilder().setLadoA(placement.left).setLadoB(placement.right).build();
+
+            int position = side == Side.LEFT ? 0 : onlineLastMoveBoard.size();
+
+            onlineLastMoveBoard.add(position, lastStone);
+            onlineLastMoveRound = onlineState.getNumeroRodada();
         }
 
         LadoJogada lado = side == Side.LEFT ? LadoJogada.ESQUERDA : LadoJogada.DIREITA;
@@ -1719,6 +1872,106 @@ public class MatchScreen extends ScreenAdapter {
         aplicarEstadoOnline(onlineState);
 
         onJogarPecaOnline.accept(index, lado);
+    }
+
+    private boolean animateLastOnlineStone(
+        EstadoJogoResponse previous,
+        EstadoJogoResponse current,
+        JogadorMensagem local,
+        JogadorMensagem opponent
+    ) {
+        if (previous == null
+            || onlineLastMoveBoard == null
+            || onlineLastMoveRound != previous.getNumeroRodada()
+            || previous.getMinhaMaoCount() != 1
+            || previous.getFase() != FasePartidaMensagem.EM_ANDAMENTO
+            || !onlinePlayerName.equals(previous.getJogadorDaVez())
+            || !onlineTable.equals(previous.getPecasMesaList())
+            || !entranceFinished
+            || suppressImpactAfterReconnect
+            || current.getMotivoEncerramento()
+            == MotivoEncerramentoMensagem.DESCONEXAO) {
+            return false;
+        }
+
+        String winner = current.getCompeticaoEncerrada()
+            ? current.getCampeao()
+            : vencedorRodadaOnline(previous, current);
+
+        if (!onlinePlayerName.equals(winner)) {
+            return false;
+        }
+
+        int size = onlineTable.size();
+
+        if (onlineLastMoveBoard.size() != size + 1
+            || (!onlineLastMoveBoard.subList(0, size).equals(onlineTable)
+            && !onlineLastMoveBoard.subList(1, size + 1)
+            .equals(onlineTable))) {
+            return false;
+        }
+
+        final boolean matchEnded = current.getCompeticaoEncerrada();
+        final int mine = local.getVitorias();
+        final int theirs = opponent.getVitorias();
+
+        int oldCoins = local.getPontosPetiscos();
+
+        for (JogadorMensagem player : previous.getJogadoresList()) {
+            if (onlinePlayerName.equals(player.getNome())) {
+                oldCoins = player.getPontosPetiscos();
+                break;
+            }
+        }
+
+        final int coins = Math.max(
+            0, local.getPontosPetiscos() - oldCoins
+        );
+
+        afterLastOnlineStone = () -> {
+            if (matchEnded) {
+                mostrarFinalOnline(mine, theirs);
+            } else {
+                mostrarRodadaOnline(true, mine, theirs, coins);
+            }
+        };
+
+        List<PecaMensagem> finalBoard = onlineLastMoveBoard;
+
+        onlineLastMoveBoard = null;
+        onlineLastMoveRound = -1;
+
+        animatingLastOnlineStone = true;
+        onlineShowingResult = true;
+
+        bloquearInteracaoOnline();
+        atualizarMesaOnline(finalBoard, 0, true);
+
+        return true;
+    }
+
+    private void finishLastOnlineStone() {
+        final Runnable after = afterLastOnlineStone;
+
+        if (after == null) {
+            return;
+        }
+
+        tilesLayer.addAction(Actions.sequence(
+            Actions.delay(0.45f),
+            Actions.run(() -> {
+                if (!animatingLastOnlineStone
+                    || afterLastOnlineStone != after) {
+                    return;
+                }
+
+                afterLastOnlineStone = null;
+                animatingLastOnlineStone = false;
+                movingStone = false;
+
+                after.run();
+            })
+        ));
     }
 
     public void confirmarJogadaOnline(String resultado) {
@@ -1742,6 +1995,8 @@ public class MatchScreen extends ScreenAdapter {
         if (!aceita) {
             onlineBeforePlay = null;
             onlineActionMessage = "Jogada não aceita";
+            onlineLastMoveBoard = null;
+            onlineLastMoveRound = -1;
 
             Gdx.app.log(
                 "Rede",
@@ -1798,6 +2053,9 @@ public class MatchScreen extends ScreenAdapter {
     }
 
     public void falharJogadaOnline() {
+        onlineLastMoveBoard = null;
+        onlineLastMoveRound = -1;
+
         if (onlineBeforePlay == null) {
             return;
         }
@@ -2112,6 +2370,8 @@ public class MatchScreen extends ScreenAdapter {
         if (gameSettings.isSoundEffectsEnabled()) {
             GameAudio.play(roundVictorySound, 0.75f);
         }
+
+        tableImpact.victoryPulse();
     }
 
     private void showCoinReward() {
@@ -2161,11 +2421,16 @@ public class MatchScreen extends ScreenAdapter {
     }
 
     private void playPassTap() {
-        boolean enabled = gameSettings.isSoundEffectsEnabled();
-
-        if (enabled) {
-            long id = GameAudio.play(passTapSound, 0.70f);
+        if (!isTableAmbienceAllowed()
+            || suppressImpactAfterReconnect) {
+            return;
         }
+
+        if (gameSettings.isSoundEffectsEnabled()) {
+            GameAudio.play(passTapSound, 0.95f);
+        }
+
+        tableImpact.passTap();
     }
 
     private void playShuffleSound() {
@@ -2653,6 +2918,12 @@ public class MatchScreen extends ScreenAdapter {
             || matchSettings.isReconnectionOpen()) {
 
             return false;
+        }
+
+        if (online && animatingLastOnlineStone) {
+            return onlineState != null
+                && onlineConnectionMessage == null
+                && !onlineState.getPartidaPausada();
         }
 
         return !online
@@ -3381,7 +3652,10 @@ public class MatchScreen extends ScreenAdapter {
                 Actions.rotateTo(target.rotation, duration, Interpolation.smooth)
             ),
             Actions.run(() -> {
-                tableImpact.hit(round.hand(mover).size());
+                tableImpact.hit(
+                    round.hand(mover).size(),
+                    mover == Player.HUMAN
+                );
                 movingStone = false;
                 refreshTurn();
             })
@@ -3585,7 +3859,16 @@ public class MatchScreen extends ScreenAdapter {
         opponentInfoView.setVisible(false);
 
         if (matchFinished) {
-            roundResultView.showMatchWinner(winner == Player.HUMAN, humanCaps, opponentCaps);
+            if (winner == Player.HUMAN) {
+                tableImpact.victoryPulse();
+            }
+
+            roundResultView.showMatchWinner(
+                winner == Player.HUMAN,
+                humanCaps,
+                opponentCaps
+            );
+
             return;
         }
 
@@ -4410,6 +4693,11 @@ public class MatchScreen extends ScreenAdapter {
 
     @Override
     public void hide() {
+        onlineShowingEndNotice = false;
+        onlineLastMoveBoard = null;
+        onlineLastMoveRound = -1;
+        animatingLastOnlineStone = false;
+        afterLastOnlineStone = null;
         tableImpact.stop();
         GameAudio.stop(barAmbience);
         limparAnimacaoTorresmoOnline();
@@ -4471,7 +4759,7 @@ public class MatchScreen extends ScreenAdapter {
         dominoAssets.dispose();
         cavaView.dispose();
         matchSettings.dispose();
-        matchSettingsIcon.dispose();
+        matchButtons.dispose();
         dealCavaView.dispose();
     }
 
