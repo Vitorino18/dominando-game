@@ -17,6 +17,7 @@ import com.badlogic.gdx.graphics.g2d.BitmapFont;
 import com.badlogic.gdx.graphics.g2d.freetype.FreeTypeFontGenerator;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.utils.Scaling;
+import com.badlogic.gdx.utils.Align;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -41,6 +42,8 @@ public final class SnackActionView extends Group implements Disposable {
     private final Image separator;
     private final Actor activationArea;
     private final Image usedBackground;
+    private final BitmapFont revealFont;
+    private final Label revealTitle;
 
     public SnackActionView(Runnable onActivate) {
         setTouchable(Touchable.childrenOnly);
@@ -78,12 +81,20 @@ public final class SnackActionView extends Group implements Disposable {
 
         addActor(activationArea);
 
-        nameFont = createNameFont();
+        nameFont = createFont("NunitoSans-SemiBold.ttf", 26);
+        revealFont = createFont("LilitaOne-Regular.ttf", 40);
 
         nameLabel = new Label("", new Label.LabelStyle(nameFont, Color.WHITE));
         nameLabel.setColor(NORMAL_TEXT);
         nameLabel.setTouchable(Touchable.disabled);
         addActor(nameLabel);
+
+        revealTitle = new Label("PEÇA REVELADA", new Label.LabelStyle(revealFont, Color.valueOf("F0DCB2")));
+
+        revealTitle.setAlignment(Align.center);
+        revealTitle.setTouchable(Touchable.disabled);
+
+        addActor(revealTitle);
 
         revealGlow = new Image(createRevealGlow());
         revealGlow.setTouchable(Touchable.disabled);
@@ -98,13 +109,12 @@ public final class SnackActionView extends Group implements Disposable {
         separator.setTouchable(Touchable.disabled);
         addActor(separator);
 
-        revealTrack = new Image(bar);
-        revealTrack.setColor(0.20f, 0.09f, 0.04f, 0.75f);
+        revealTrack = new Image(createRevealBar(true));
         revealTrack.setTouchable(Touchable.disabled);
         addActor(revealTrack);
 
-        revealProgress = new Image(bar);
-        revealProgress.setColor(1f, 0.78f, 0.39f, 1f);
+        revealProgress = new Image(createRevealBar(false));
+        revealProgress.setColor(Color.valueOf("F2B632"));
         revealProgress.setTouchable(Touchable.disabled);
         addActor(revealProgress);
 
@@ -145,6 +155,43 @@ public final class SnackActionView extends Group implements Disposable {
         pixmap.fillCircle(width - radius - 1, height - radius - 1, radius);
 
         return createDrawable(pixmap);
+    }
+
+    private TextureRegionDrawable createRevealBar(boolean track) {
+        int height = track ? 14 : 8;
+
+        Pixmap pixmap = new Pixmap(
+            160, height, Pixmap.Format.RGBA8888
+        );
+
+        pixmap.setColor(0f, 0f, 0f, 0f);
+        pixmap.fill();
+
+        fillCapsule(
+            pixmap,
+            track ? Color.valueOf("3F2412") : Color.WHITE,
+            0, 0, 160, height
+        );
+
+        if (track) {
+            fillCapsule(
+                pixmap,
+                Color.valueOf("234730"),
+                3, 3, 154, 8
+            );
+        }
+
+        return createDrawable(pixmap);
+    }
+
+    private void fillCapsule(Pixmap pixmap, Color color, int x, int y, int width, int height) {
+        int radius = height / 2;
+        pixmap.setColor(color);
+
+        pixmap.fillRectangle(x + radius, y, width - radius * 2, height);
+
+        pixmap.fillCircle(x + radius, y + radius, radius);
+        pixmap.fillCircle(x + width - radius - 1, y + radius, radius);
     }
 
     public void showSnack(Snack snack) {
@@ -196,35 +243,43 @@ public final class SnackActionView extends Group implements Disposable {
     }
 
     public void highlightTile(Actor tile, float progress) {
+        progress = Math.max(0f, Math.min(1f, progress));
         Group tileLayer = tile.getParent();
+
         if (revealGlow.getParent() != tileLayer) {
-            tileLayer.addActorBefore(tile, revealGlow);
+            tileLayer.addActorBefore(
+                tileLayer == getParent() ? this : tile,
+                revealGlow
+            );
         }
 
-        revealGlow.setBounds(
-            tile.getX() - 24f, tile.getY() - 16f,
-            tile.getWidth() + 48f, tile.getHeight() + 32f
-        );
+        revealGlow.setBounds(tile.getX() - tile.getWidth() * 0.55f, tile.getY() - tile.getHeight() * 0.15f, tile.getWidth() * 2.1f, tile.getHeight() * 1.3f);
         revealGlow.getColor().a = Math.min(1f, progress * 5f);
 
-        float width = tile.getWidth() * 0.8f;
-        float x = tile.getX() + (tile.getWidth() - width) / 2f;
-        float y = tile.getY() - 9f;
+        revealTitle.setBounds(tile.getX() + (tile.getWidth() - PlayerInfoView.WIDTH) / 2f, tile.getY() + tile.getHeight() + 20f, PlayerInfoView.WIDTH, 44f);
+        revealTitle.setVisible(true);
 
-        revealTrack.setBounds(x, y, width, 4f);
-        revealProgress.setBounds(x, y, width * progress, 4f);
+        float width = tile.getWidth() * 0.9f;
+        float x = tile.getX() + (tile.getWidth() - width) / 2f;
+        float y = tile.getY() - 32f;
+
+        revealTrack.setBounds(x, y, width, 14f);
+
+        revealProgress.setBounds(x + 3f, y + 3f, (width - 6f) * progress, 8f);
+
         revealTrack.setVisible(true);
-        revealProgress.setVisible(true);
+        revealProgress.setVisible(progress > 0f);
     }
 
     public void hideHighlight() {
         revealGlow.remove();
+        revealTitle.setVisible(false);
         revealTrack.setVisible(false);
         revealProgress.setVisible(false);
     }
 
     private TextureRegionDrawable createRevealGlow() {
-        int size = 96;
+        int size = 192;
         Pixmap pixmap = new Pixmap(size, size, Pixmap.Format.RGBA8888);
         pixmap.setBlending(Pixmap.Blending.None);
 
@@ -233,7 +288,7 @@ public final class SnackActionView extends Group implements Disposable {
             for (int x = 0; x < size; x++) {
                 float dx = (2f * x + 1f) / size - 1f;
                 float falloff = Math.max(0f, 1f - dx * dx - dy * dy);
-                float alpha = 0.55f * falloff * falloff;
+                float alpha = 0.85f * falloff * falloff;
                 pixmap.drawPixel(x, y, Color.rgba8888(1f, 0.73f, 0.30f, alpha));
             }
         }
@@ -259,14 +314,13 @@ public final class SnackActionView extends Group implements Disposable {
         return new TextureRegionDrawable(new TextureRegion(texture));
     }
 
-    private BitmapFont createNameFont() {
-        FreeTypeFontGenerator generator =
-            new FreeTypeFontGenerator(Gdx.files.internal("fonts/NunitoSans-SemiBold.ttf"));
+    private BitmapFont createFont(String filename, int size) {
+        FreeTypeFontGenerator generator = new FreeTypeFontGenerator(Gdx.files.internal("fonts/" + filename));
 
         try {
             FreeTypeFontGenerator.FreeTypeFontParameter config = new FreeTypeFontGenerator.FreeTypeFontParameter();
 
-            config.size = 26;
+            config.size = size;
             config.characters = FreeTypeFontGenerator.DEFAULT_CHARS + "áàâãéêíóôõúüçÁÀÂÃÉÊÍÓÔÕÚÜÇ";
             config.minFilter = Texture.TextureFilter.Linear;
             config.magFilter = Texture.TextureFilter.Linear;
@@ -283,5 +337,6 @@ public final class SnackActionView extends Group implements Disposable {
             texture.dispose();
         }
         nameFont.dispose();
+        revealFont.dispose();
     }
 }

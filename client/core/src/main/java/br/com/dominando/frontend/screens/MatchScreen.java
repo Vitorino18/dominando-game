@@ -30,6 +30,7 @@ import com.badlogic.gdx.scenes.scene2d.actions.SequenceAction;
 import com.badlogic.gdx.audio.Music;
 import com.badlogic.gdx.audio.Sound;
 import com.badlogic.gdx.math.Vector2;
+import com.badlogic.gdx.scenes.scene2d.actions.TemporalAction;
 
 import br.com.dominando.frontend.settings.GameSettings;
 import br.com.dominando.frontend.ui.OpeningDialogs;
@@ -210,7 +211,6 @@ public class MatchScreen extends ScreenAdapter {
     private int onlineUncertainEggRound = -1;
 
     private DominoTile onlineRevealedTile;
-    private Label onlineRevealedLabel;
     private long onlineRevealDeadlineNanos;
     private float onlineRevealDuration;
 
@@ -313,6 +313,63 @@ public class MatchScreen extends ScreenAdapter {
 
     public void setOnConfirmarPreparacaoOnline(Runnable callback) {
         onConfirmarPreparacaoOnline = callback;
+    }
+
+    private void previewEggDirect() {
+        boolean alt = Gdx.input.isKeyPressed(Input.Keys.ALT_LEFT)
+            || Gdx.input.isKeyPressed(Input.Keys.ALT_RIGHT);
+
+        if (Gdx.app.getType()
+            != com.badlogic.gdx.Application.ApplicationType.Desktop
+            || !alt
+            || !Gdx.input.isKeyJustPressed(Input.Keys.O)
+            || online
+            || !isTutorialGuided()
+            || tutorialStarted
+            || !entranceFinished
+            || movingStone
+            || closedRoundPreview
+            || roundResultView.isVisible()
+            || intervalView.isVisible()
+            || stage.getActors().peek() != hudLayer
+            || onlineRevealedTile != null) {
+            return;
+        }
+
+        stage.cancelTouchFocus();
+        Gdx.input.setInputProcessor(null);
+
+        snackActionView.showSnack(Snack.OVO);
+        playerInfoView.setSnackVisible(true);
+        snackActionView.showUsedEgg();
+
+        layoutSideControls();
+        tutorialOverlay.setVisible(false);
+        showEggReveal(5, 2);
+
+        hudLayer.addAction(new TemporalAction(5f) {
+            @Override
+            protected void update(float percent) {
+                if (onlineRevealedTile != null) {
+                    layoutEggReveal();
+
+                    snackActionView.highlightTile(
+                        onlineRevealedTile,
+                        1f - percent
+                    );
+                }
+            }
+
+            @Override
+            protected void end() {
+                limparRevelacaoOvoOnline();
+                showRoundSnack();
+                layoutSideControls();
+
+                tutorialOverlay.setVisible(true);
+                Gdx.input.setInputProcessor(stage);
+            }
+        });
     }
 
     private boolean podeDecidirPreparacaoOnline() {
@@ -2360,6 +2417,8 @@ public class MatchScreen extends ScreenAdapter {
         passButton.setPosition(opponentInfoView.getX() + (opponentInfoView.getWidth() - passButton.getWidth()) / 2f, bottom + margin);
         snackActionView.setPlayerAnchor(playerInfoView.getX(), playerInfoView.getY(), PlayerInfoView.UI_SCALE);
 
+        layoutEggReveal();
+
         if (tutorialOverlay != null) {
             tutorialOverlay.resize(viewport);
         }
@@ -3186,38 +3245,42 @@ public class MatchScreen extends ScreenAdapter {
             && canAct() && !round.hand(Player.OPPONENT).isEmpty();
     }
 
-    private void mostrarRevelacaoOvoOnline(PecaMensagem peca, int segundos) {
+    private void showEggReveal(int first, int second) {
         limparRevelacaoOvoOnline();
 
-        onlineRevealedTile = new DominoTile(dominoAssets, peca.getLadoA(), peca.getLadoB());
-
+        onlineRevealedTile = new DominoTile(dominoAssets, first, second);
         onlineRevealedTile.setFaceDown(false);
         onlineRevealedTile.setTouchable(Touchable.disabled);
-        onlineRevealedTile.setBounds(WIDTH / 2f + 250f, OPPONENT_HAND_Y - 61.5f, 66f, 123f);
-        tilesLayer.addActor(onlineRevealedTile);
 
-        onlineRevealedLabel = new Label("Revelada", new Label.LabelStyle(controlsFont, Color.valueOf("F0DCB2")));
-        onlineRevealedLabel.setFontScale(0.55f);
-        onlineRevealedLabel.setAlignment(Align.center);
-        onlineRevealedLabel.setTouchable(Touchable.disabled);
-        onlineRevealedLabel.setBounds(onlineRevealedTile.getX() - 24f, onlineRevealedTile.getY() - 34f, 114f, 26f);
-        tilesLayer.addActor(onlineRevealedLabel);
+        gameHud.addActor(onlineRevealedTile);
+
+        layoutEggReveal();
+        snackActionView.highlightTile(onlineRevealedTile, 1f);
+    }
+
+    private void layoutEggReveal() {
+        if (onlineRevealedTile == null) {
+            return;
+        }
+
+        float width = 180f;
+        float height = width * STONE_HEIGHT / STONE_WIDTH;
+        float centerX = opponentInfoView.getX() + opponentInfoView.getWidth() / 2f;
+
+        onlineRevealedTile.setBounds(centerX - width / 2f, opponentInfoView.getY() - 88f - height, width, height);
+    }
+
+    private void mostrarRevelacaoOvoOnline(PecaMensagem peca, int segundos) {
+        showEggReveal(peca.getLadoA(), peca.getLadoB());
 
         onlineRevealDuration = segundos;
         onlineRevealDeadlineNanos = System.nanoTime() + segundos * 1_000_000_000L;
-
-        snackActionView.highlightTile(onlineRevealedTile, 1f);
     }
 
     private void limparRevelacaoOvoOnline() {
         if (onlineRevealedTile != null) {
             onlineRevealedTile.remove();
             onlineRevealedTile = null;
-        }
-
-        if (onlineRevealedLabel != null) {
-            onlineRevealedLabel.remove();
-            onlineRevealedLabel = null;
         }
 
         snackActionView.hideHighlight();
@@ -3229,15 +3292,16 @@ public class MatchScreen extends ScreenAdapter {
         }
 
         List<Stone> opponentHand = round.hand(Player.OPPONENT);
-        revealedStone = opponentHand.get(random.nextInt(opponentHand.size()));
-        DominoTile tile = handActors.get(revealedStone);
 
-        tile.setValues(revealedStone.first, revealedStone.second);
-        tile.setFaceDown(false);
+        revealedStone = opponentHand.get(
+            random.nextInt(opponentHand.size())
+        );
+
+        showEggReveal(revealedStone.first, revealedStone.second);
+
         revealRemaining = 5f;
         snackUsed = true;
         snackActionView.setButtonEnabled(false);
-        snackActionView.highlightTile(tile, 1f);
     }
 
     private void atualizarPetiscosOnline() {
@@ -3358,8 +3422,8 @@ public class MatchScreen extends ScreenAdapter {
             if (restante <= 0f || onlineUsedEggRound != rodada) {
                 limparRevelacaoOvoOnline();
             } else {
-                snackActionView.highlightTile(onlineRevealedTile, restante / onlineRevealDuration
-                );
+                layoutEggReveal();
+                snackActionView.highlightTile(onlineRevealedTile, restante / onlineRevealDuration);
             }
         }
     }
@@ -3452,13 +3516,22 @@ public class MatchScreen extends ScreenAdapter {
         }
 
         revealRemaining -= delta;
+
         DominoTile tile = handActors.get(revealedStone);
-        if (revealRemaining <= 0f || tile == null) {
+
+        if (revealRemaining <= 0f
+            || tile == null
+            || onlineRevealedTile == null) {
             clearEggReveal();
             return;
         }
 
-        snackActionView.highlightTile(tile, revealRemaining / 5f);
+        layoutEggReveal();
+
+        snackActionView.highlightTile(
+            onlineRevealedTile,
+            revealRemaining / 5f
+        );
     }
 
     private void clearEggReveal() {
@@ -4665,6 +4738,7 @@ public class MatchScreen extends ScreenAdapter {
         hudLayer.setVisible(readyToPlay);
         gameHud.setVisible(!showFinalReceipt && !showInterval);
 
+        previewEggDirect();
         updateEggReveal(delta);
 
         redistributionMessage.setVisible(showRedistribution);
