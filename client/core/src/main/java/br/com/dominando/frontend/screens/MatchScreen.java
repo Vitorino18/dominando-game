@@ -58,6 +58,7 @@ import br.com.dominando.frontend.ui.TutorialOverlay;
 import br.com.dominando.frontend.ui.GameViewport;
 import br.com.dominando.frontend.ui.OpeningButtons;
 import br.com.dominando.frontend.ui.TorresmoDecisionView;
+import br.com.dominando.frontend.ui.FinalSlamView;
 
 import br.com.dominando.grpc.EstadoJogoResponse;
 import br.com.dominando.grpc.JogadorMensagem;
@@ -266,6 +267,10 @@ public class MatchScreen extends ScreenAdapter {
     private final TorresmoDecisionView torresmoDecision;
     private int onlineTorresmoDecisionRound = -1;
     private Runnable torresmoPreviewCleanup;
+
+    private final FinalSlamView finalSlam;
+    private boolean onlineFinalSlamPending;
+    private Runnable finalSlamPreviewCleanup;
 
     public MatchScreen(Runnable onLeaveMatch, Runnable onUiClick) {
         this(onLeaveMatch, onUiClick, null, null);
@@ -956,6 +961,28 @@ public class MatchScreen extends ScreenAdapter {
     }
 
     private void mostrarFinalOnline(int minhasTampinhas, int tampinhasAdversario) {
+        boolean disconnected = onlineState.getMotivoEncerramento() == MotivoEncerramentoMensagem.DESCONEXAO;
+
+        if (finalSlam.isActive()) {
+            if (!disconnected) {
+                return;
+            }
+
+            finalSlam.cancel();
+        }
+
+        if (onlineFinalSlamPending && !disconnected) {
+            onlineFinalSlamPending = false;
+
+            playFinalSlam(() -> mostrarFinalOnline(
+                minhasTampinhas,
+                tampinhasAdversario
+            ));
+
+            return;
+        }
+
+        onlineFinalSlamPending = false;
         onlineShowingResult = false;
         onlineFinalShown = true;
 
@@ -1228,6 +1255,8 @@ public class MatchScreen extends ScreenAdapter {
         hudLayer.addActor(torresmoDecision);
         torresmoDecision.resize(viewport);
 
+        finalSlam = new FinalSlamView(dominoAssets);
+        hudLayer.addActor(finalSlam);
         intervalView = new IntervalView(onUiClick);
         hudLayer.addActor(intervalView);
 
@@ -1275,6 +1304,22 @@ public class MatchScreen extends ScreenAdapter {
         if (this.tutorialMode) {
             setupTutorial(onLeaveMatch);
         }
+    }
+
+    private void playFinalSlam(Runnable finished) {
+        stage.cancelTouchFocus();
+        movingStone = true;
+
+        finalSlam.play(new ArrayList<>(chainActors.values()), tableImpact::finalHit, () -> {
+                movingStone = false;
+
+                for (DominoTile tile : chainActors.values()) {
+                    tile.setVisible(false);
+                }
+
+                finished.run();
+            }
+        );
     }
 
     private List<DominoTile> minhaMaoVisualOnline() {
@@ -2320,6 +2365,7 @@ public class MatchScreen extends ScreenAdapter {
 
         afterLastOnlineStone = () -> {
             if (matchEnded) {
+                onlineFinalSlamPending = true;
                 mostrarFinalOnline(mine, theirs);
             } else {
                 mostrarRodadaOnline(true, mine, theirs, coins);
@@ -3058,6 +3104,7 @@ public class MatchScreen extends ScreenAdapter {
     }
 
     private void startRound(Player preferredStarter, Random dealRandom) {
+        finalSlam.cancel();
         clearEggReveal();
         roundSnack = nextRoundSnack;
         nextRoundSnack = null;
@@ -3302,6 +3349,10 @@ public class MatchScreen extends ScreenAdapter {
     }
 
     public boolean isTableAmbienceAllowed() {
+        if (finalSlam.isActive()) {
+            return true;
+        }
+
         if (!entranceFinished
             || roundResultView.isVisible()
             || intervalView.isVisible()
@@ -4244,6 +4295,7 @@ public class MatchScreen extends ScreenAdapter {
         boolean matchFinished = matchIsFinished();
         boolean showWinningBoard = winner != null && !round.isBlocked() && !matchFinished;
         boolean showClosedBoard = round.isBlocked() && !matchFinished;
+        boolean showFinalSlam = matchFinished && winner == Player.HUMAN && !round.isBlocked();
 
         if (!showWinningBoard) {
             playerScoreView.setDisplayedScore(humanCaps);
@@ -4255,7 +4307,7 @@ public class MatchScreen extends ScreenAdapter {
         for (DominoTile tile : handActors.values()) {
             tile.setVisible(false);
         }
-        if (!showWinningBoard && !showClosedBoard) {
+        if (!showWinningBoard && !showClosedBoard && !showFinalSlam) {
             for (DominoTile tile : chainActors.values()) {
                 tile.setVisible(false);
             }
@@ -4266,15 +4318,23 @@ public class MatchScreen extends ScreenAdapter {
         opponentInfoView.setVisible(false);
 
         if (matchFinished) {
-            if (winner == Player.HUMAN) {
-                tableImpact.victoryPulse();
-            }
+            Runnable showVictory = () -> {
+                for (DominoTile tile : chainActors.values()) {
+                    tile.setVisible(false);
+                }
 
-            roundResultView.showMatchWinner(
-                winner == Player.HUMAN,
-                humanCaps,
-                opponentCaps
-            );
+                if (winner == Player.HUMAN) {
+                    tableImpact.victoryPulse();
+                }
+
+                roundResultView.showMatchWinner(winner == Player.HUMAN, humanCaps, opponentCaps);
+            };
+
+            if (showFinalSlam) {
+                playFinalSlam(showVictory);
+            } else {
+                showVictory.run();
+            }
 
             return;
         }
@@ -4318,6 +4378,67 @@ public class MatchScreen extends ScreenAdapter {
 
         float delay = round.isBlocked() ? 4.5f : 3.5f;
         finishRoundAfter(Actions.sequence(Actions.delay(delay)));
+    }
+
+    private void previewFinalSlamDirect() {
+        boolean alt = Gdx.input.isKeyPressed(Input.Keys.ALT_LEFT)
+            || Gdx.input.isKeyPressed(Input.Keys.ALT_RIGHT);
+
+        if (Gdx.app.getType()
+            != com.badlogic.gdx.Application.ApplicationType.Desktop
+            || !alt
+            || !Gdx.input.isKeyJustPressed(Input.Keys.B)
+            || online
+            || !isTutorialGuided()
+            || tutorialStarted
+            || !entranceFinished
+            || movingStone
+            || finalSlam.isActive()
+            || torresmoDecision.isActive()
+            || onlineRevealedTile != null
+            || roundResultView.isVisible()
+            || intervalView.isVisible()
+            || stage.getActors().peek() != hudLayer) {
+            return;
+        }
+
+        Group demo = new Group();
+        tilesLayer.addActor(demo);
+
+        List<DominoTile> samples = new ArrayList<>();
+
+        for (int i = 0; i < 9; i++) {
+            DominoTile tile = new DominoTile(
+                dominoAssets,
+                i % 7,
+                (i + 1) % 7
+            );
+
+            tile.setSize(STONE_WIDTH, STONE_HEIGHT);
+            tile.setRotation(i == 4 ? 0f : 90f);
+            tile.setPosition(570f + i * 90f, 510f);
+
+            demo.addActor(tile);
+            samples.add(tile);
+        }
+
+        tutorialOverlay.setVisible(false);
+        movingStone = true;
+
+        finalSlamPreviewCleanup = () -> {
+            demo.remove();
+
+            movingStone = false;
+            finalSlamPreviewCleanup = null;
+
+            tutorialOverlay.setVisible(true);
+        };
+
+        finalSlam.play(
+            samples,
+            tableImpact::finalHit,
+            () -> finalSlamPreviewCleanup.run()
+        );
     }
 
     private boolean matchIsFinished() {
@@ -5073,6 +5194,7 @@ public class MatchScreen extends ScreenAdapter {
         hudLayer.setVisible(readyToPlay);
         gameHud.setVisible(!showFinalReceipt && !showInterval);
 
+        previewFinalSlamDirect();
         previewTorresmoDirect();
         previewEggDirect();
         updateEggReveal(delta);
@@ -5104,6 +5226,13 @@ public class MatchScreen extends ScreenAdapter {
 
     @Override
     public void hide() {
+        finalSlam.cancel();
+        onlineFinalSlamPending = false;
+
+        if (finalSlamPreviewCleanup != null) {
+            finalSlamPreviewCleanup.run();
+        }
+
         torresmoDecision.cancel();
 
         if (torresmoPreviewCleanup != null) {

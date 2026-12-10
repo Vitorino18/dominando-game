@@ -61,6 +61,22 @@ public final class TableImpact implements Disposable {
         vibrate(80, 210);
     }
 
+    public void finalHit() {
+        long id = GameAudio.play(knock, 1f);
+
+        if (id >= 0L) {
+            knock.setPitch(id, 0.78f);
+        }
+
+        beginImpact(1f);
+
+        shakeDuration = 0.48f;
+        shakeForce = 30f;
+        jumpHeight = 0f;
+
+        vibrate(200, 255);
+    }
+
     public void victoryPulse() {
         vibrate(150, 255);
     }
