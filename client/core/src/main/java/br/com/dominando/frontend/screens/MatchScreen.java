@@ -57,6 +57,7 @@ import br.com.dominando.frontend.match.TutorialScenarios.Lesson;
 import br.com.dominando.frontend.ui.TutorialOverlay;
 import br.com.dominando.frontend.ui.GameViewport;
 import br.com.dominando.frontend.ui.OpeningButtons;
+import br.com.dominando.frontend.ui.TorresmoDecisionView;
 
 import br.com.dominando.grpc.EstadoJogoResponse;
 import br.com.dominando.grpc.JogadorMensagem;
@@ -262,6 +263,10 @@ public class MatchScreen extends ScreenAdapter {
 
     private boolean onlineShowingEndNotice;
 
+    private final TorresmoDecisionView torresmoDecision;
+    private int onlineTorresmoDecisionRound = -1;
+    private Runnable torresmoPreviewCleanup;
+
     public MatchScreen(Runnable onLeaveMatch, Runnable onUiClick) {
         this(onLeaveMatch, onUiClick, null, null);
     }
@@ -332,6 +337,7 @@ public class MatchScreen extends ScreenAdapter {
             || roundResultView.isVisible()
             || intervalView.isVisible()
             || stage.getActors().peek() != hudLayer
+            || torresmoDecision.isActive()
             || onlineRevealedTile != null) {
             return;
         }
@@ -608,7 +614,8 @@ public class MatchScreen extends ScreenAdapter {
             && onlineState.getPecasBaralho() > 0
             && !temEncaixeOnline()
             && !onlineShowingResult
-            && !onlineFinalShown;
+            && !onlineFinalShown
+            && !torresmoDecision.isActive();
     }
 
     private void comprarPecaOnline() {
@@ -1213,6 +1220,14 @@ public class MatchScreen extends ScreenAdapter {
         );
         hudLayer.addActor(roundResultView);
 
+        torresmoDecision = new TorresmoDecisionView(
+            dominoAssets,
+            () -> GameAudio.play(dealSound, 0.45f)
+        );
+
+        hudLayer.addActor(torresmoDecision);
+        torresmoDecision.resize(viewport);
+
         intervalView = new IntervalView(onUiClick);
         hudLayer.addActor(intervalView);
 
@@ -1260,6 +1275,316 @@ public class MatchScreen extends ScreenAdapter {
         if (this.tutorialMode) {
             setupTutorial(onLeaveMatch);
         }
+    }
+
+    private List<DominoTile> minhaMaoVisualOnline() {
+        List<DominoTile> hand = new ArrayList<>();
+
+        for (int i = 0; i < onlineState.getMinhaMaoCount(); i++) {
+            DominoTile tile = onlineHandsView.getTile(true, i);
+
+            if (tile != null) {
+                hand.add(tile);
+            }
+        }
+
+        return hand;
+    }
+
+    private Rectangle origemCavaTorresmo() {
+        return new Rectangle(
+            CAVA_X + 70f * CAVA_SCALE,
+            CAVA_Y + 30f * CAVA_SCALE,
+            44f,
+            82f
+        );
+    }
+
+    private void terminarDecisaoTorresmo() {
+        if (onlineState == null) {
+            return;
+        }
+
+        for (DominoTile tile : minhaMaoVisualOnline()) {
+            tile.setVisible(true);
+        }
+
+        aplicarEstadoOnline(onlineState);
+    }
+
+    private boolean manterMaoTorresmoOnline() {
+        if (!podeDecidirPreparacaoOnline()
+            || onConfirmarPreparacaoOnline == null) {
+            return false;
+        }
+
+        onUiClick.run();
+
+        onlinePendingPreparationRound =
+            onlineState.getNumeroRodada();
+
+        onlineActionMessage = "Mantendo mão...";
+
+        aplicarEstadoOnline(onlineState);
+        onConfirmarPreparacaoOnline.run();
+
+        return true;
+    }
+
+    private void atualizarTelaTorresmoOnline() {
+        if (!online || onlineState == null) {
+            return;
+        }
+
+        boolean preparando =
+            onlineState.getFase()
+                == FasePartidaMensagem.PREPARACAO_RODADA;
+
+        boolean possui =
+            onlineState.getMeuPetisco()
+                == TipoPetiscoMensagem.TORRESMO;
+
+        int rodada = onlineState.getNumeroRodada();
+
+        if (torresmoDecision.isActive()) {
+            if (onlineTorresmoDecisionRound != rodada
+                || onlineState.getCompeticaoEncerrada()
+                || onlineShowingResult
+                || onlineFinalShown
+                || intervalView.isVisible()) {
+
+                torresmoDecision.cancel();
+
+                for (DominoTile tile : minhaMaoVisualOnline()) {
+                    tile.setVisible(true);
+                }
+
+                return;
+            }
+
+            boolean pausada = conexaoOnlineInterrompida();
+            torresmoDecision.setSuspended(pausada);
+
+            if (pausada) {
+                return;
+            }
+
+            torresmoDecision.setRemaining(
+                tempoPreparacaoOnlineRestante()
+            );
+
+            torresmoDecision.setAllowed(
+                onlineState.getPossoUtilizarPetisco()
+                    && onUsarTorresmoOnline != null,
+                onConfirmarPreparacaoOnline != null
+            );
+
+            if (!torresmoDecision.isLeaving()) {
+                if (onlineState.getEstouPreparado()
+                    || !preparando) {
+
+                    if (!possui
+                        && torresmoDecision.getChoice()
+                        == TorresmoDecisionView.Choice.EXCHANGE) {
+
+                        torresmoDecision.exchange(
+                            minhaMaoVisualOnline(),
+                            this::terminarDecisaoTorresmo
+                        );
+                    } else {
+                        torresmoDecision.keep(
+                            minhaMaoVisualOnline(),
+                            this::terminarDecisaoTorresmo
+                        );
+                    }
+                } else if (torresmoDecision.isWaiting()
+                    && onlinePendingTorresmoRound == -1
+                    && onlinePendingPreparationRound == -1) {
+
+                    torresmoDecision.retry();
+                }
+            }
+
+            for (DominoTile tile : minhaMaoVisualOnline()) {
+                tile.setVisible(false);
+            }
+
+            onlineHandsView.setSelectionEnabled(false);
+            return;
+        }
+
+        if (!entranceFinished
+            || conexaoOnlineInterrompida()
+            || !preparando
+            || !possui
+            || onlineState.getEstouPreparado()
+            || onlineShowingResult
+            || onlineFinalShown
+            || intervalView.isVisible()
+            || onlineTorresmoAnimation != null
+            || onlineTorresmoDecisionRound == rodada
+            || tempoPreparacaoOnlineRestante() <= 0f
+            || stage.getActors().peek() != hudLayer) {
+            return;
+        }
+
+        onlineTorresmoDecisionRound = rodada;
+        onlineHandsView.setSelectionEnabled(false);
+
+        torresmoDecision.toFront();
+
+        torresmoDecision.open(
+            minhaMaoVisualOnline(),
+            origemCavaTorresmo(),
+            tempoPreparacaoOnlineRestante(),
+            () -> {
+                if (!podeDecidirPreparacaoOnline()
+                    || !onlineState.getPossoUtilizarPetisco()
+                    || onUsarTorresmoOnline == null) {
+                    return false;
+                }
+
+                usarTorresmoOnline();
+                return true;
+            },
+            this::manterMaoTorresmoOnline,
+            false
+        );
+    }
+
+    private void previewTorresmoDirect() {
+        boolean alt =
+            Gdx.input.isKeyPressed(Input.Keys.ALT_LEFT)
+                || Gdx.input.isKeyPressed(Input.Keys.ALT_RIGHT);
+
+        if (Gdx.app.getType()
+            != com.badlogic.gdx.Application.ApplicationType.Desktop
+            || !alt
+            || !Gdx.input.isKeyJustPressed(Input.Keys.T)
+            || online
+            || !isTutorialGuided()
+            || tutorialStarted
+            || !entranceFinished
+            || movingStone
+            || closedRoundPreview
+            || roundResultView.isVisible()
+            || intervalView.isVisible()
+            || onlineRevealedTile != null
+            || torresmoDecision.isActive()
+            || stage.getActors().peek() != hudLayer) {
+            return;
+        }
+
+        final List<DominoTile> originals = new ArrayList<>();
+
+        for (Stone stone : round.hand(Player.HUMAN)) {
+            DominoTile tile = handActors.get(stone);
+
+            if (tile != null) {
+                originals.add(tile);
+                tile.setVisible(false);
+            }
+        }
+
+        final List<DominoTile> demo = new ArrayList<>();
+
+        int[][] values = {
+            {3, 1},
+            {3, 3},
+            {2, 1},
+            {4, 2},
+            {5, 4},
+            {5, 6},
+            {5, 0}
+        };
+
+        float start = WIDTH / 2f
+            - (7f * 98f + 6f * 12f) / 2f;
+
+        for (int i = 0; i < values.length; i++) {
+            DominoTile tile = new DominoTile(
+                dominoAssets,
+                values[i][0],
+                values[i][1]
+            );
+
+            tile.setTouchable(Touchable.disabled);
+
+            tile.setBounds(
+                start + i * 110f,
+                HUMAN_HAND_Y - 91.32f,
+                98f,
+                182.64f
+            );
+
+            tilesLayer.addActor(tile);
+            demo.add(tile);
+        }
+
+        stage.cancelTouchFocus();
+        tutorialOverlay.setVisible(false);
+
+        torresmoPreviewCleanup = () -> {
+            torresmoPreviewCleanup = null;
+
+            for (DominoTile tile : demo) {
+                tile.remove();
+            }
+
+            for (DominoTile tile : originals) {
+                tile.setVisible(true);
+            }
+
+            tutorialOverlay.setVisible(true);
+        };
+
+        torresmoDecision.toFront();
+
+        torresmoDecision.open(
+            demo,
+            origemCavaTorresmo(),
+            12f,
+            () -> {
+                onUiClick.run();
+
+                int[][] next = {
+                    {6, 6},
+                    {6, 4},
+                    {4, 4},
+                    {4, 1},
+                    {1, 0},
+                    {0, 0},
+                    {0, 6}
+                };
+
+                for (int i = 0; i < next.length; i++) {
+                    demo.get(i).setValues(
+                        next[i][0],
+                        next[i][1]
+                    );
+                }
+
+                torresmoDecision.exchange(demo, () -> {
+                    if (torresmoPreviewCleanup != null) {
+                        torresmoPreviewCleanup.run();
+                    }
+                });
+
+                return true;
+            },
+            () -> {
+                onUiClick.run();
+
+                torresmoDecision.keep(demo, () -> {
+                    if (torresmoPreviewCleanup != null) {
+                        torresmoPreviewCleanup.run();
+                    }
+                });
+
+                return true;
+            },
+            true
+        );
     }
 
     private int stonesRemainingForImpact(EstadoJogoResponse previous, EstadoJogoResponse current) {
@@ -1432,6 +1757,14 @@ public class MatchScreen extends ScreenAdapter {
     }
 
     private void animarMaoTorresmoOnline(List<PecaMensagem> anteriores) {
+        if (torresmoDecision.isActive()) {
+            torresmoDecision.exchange(
+                minhaMaoVisualOnline(),
+                this::terminarDecisaoTorresmo
+            );
+            return;
+        }
+
         limparAnimacaoTorresmoOnline();
 
         final Group animacao = new Group();
@@ -2974,7 +3307,8 @@ public class MatchScreen extends ScreenAdapter {
             || intervalView.isVisible()
             || closedRoundPreview
             || matchSettings.isExitConfirmationOpen()
-            || matchSettings.isReconnectionOpen()) {
+            || matchSettings.isReconnectionOpen()
+            || torresmoDecision.isActive()) {
 
             return false;
         }
@@ -4657,6 +4991,7 @@ public class MatchScreen extends ScreenAdapter {
         redistributionMessage.setVisible(false);
         atualizarPetiscosOnline();
         atualizarPreparacaoOnline();
+        atualizarTelaTorresmoOnline();
         refreshOnlinePreviews();
         atualizarControlesOnline();
         atualizarAvisoConexaoOnline();
@@ -4738,6 +5073,7 @@ public class MatchScreen extends ScreenAdapter {
         hudLayer.setVisible(readyToPlay);
         gameHud.setVisible(!showFinalReceipt && !showInterval);
 
+        previewTorresmoDirect();
         previewEggDirect();
         updateEggReveal(delta);
 
@@ -4763,10 +5099,17 @@ public class MatchScreen extends ScreenAdapter {
 
         roundResultView.resize(viewport);
         intervalView.resize(viewport);
+        torresmoDecision.resize(viewport);
     }
 
     @Override
     public void hide() {
+        torresmoDecision.cancel();
+
+        if (torresmoPreviewCleanup != null) {
+            torresmoPreviewCleanup.run();
+        }
+
         onlineShowingEndNotice = false;
         onlineLastMoveBoard = null;
         onlineLastMoveRound = -1;
@@ -4807,6 +5150,7 @@ public class MatchScreen extends ScreenAdapter {
             tutorialOverlay.dispose();
         }
 
+        torresmoDecision.dispose();
         tableImpact.dispose();
         GameAudio.dispose(snackPurchaseSound);
         GameAudio.dispose(coinRewardSound);
