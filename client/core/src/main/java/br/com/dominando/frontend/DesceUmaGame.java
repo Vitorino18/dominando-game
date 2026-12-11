@@ -77,8 +77,153 @@ public class DesceUmaGame extends Game {
 
     private MatchScreen tutorialScreen;
 
+    private static final long LIMITE_OFFLINE_NANOS = 45_000_000_000L;
+    private long inicioFalhaConexaoNanos;
+
+    private boolean avisoDesconexaoAtivo;
+    private long retornoMenuPorDesconexaoNanos;
+
     public boolean isPrimeiroQuadroPronto() {
         return primeiroQuadroPronto;
+    }
+
+    private void voltarAoMenuPorDesconexao() {
+        if (!emFluxoPartida()) {
+            return;
+        }
+
+        versaoSessao++;
+        clienteJogo.pararAcompanhamento();
+
+        MatchScreen partidaAnterior = matchScreen;
+        MatchIntroScreen introducaoAnterior = matchIntroScreen;
+        WaitingScreen esperaAnterior = waitingScreen;
+
+        matchScreen = null;
+        matchIntroScreen = null;
+        waitingScreen = null;
+
+        codigoSala = null;
+        tokenJogador = null;
+        nomeJogador = null;
+        criadorSala = false;
+        ultimoEstadoJogo = null;
+
+        acompanhandoJogo = false;
+        falhaStreamingDefinitiva = false;
+        tempoReconexaoStreaming = 0f;
+
+        tempoVerificacaoConexao = 0f;
+        verificacaoConexaoEmAndamento = false;
+        conexaoInterrompida = false;
+        heartbeatConfirmado = false;
+        inicioFalhaConexaoNanos = 0L;
+
+        tempoConsultaSala = 0f;
+        consultaSalaEmAndamento = false;
+        consultaSalaSuspensa = false;
+
+        salaPodeIniciar = false;
+        iniciandoPartida = false;
+        partidaIniciada = false;
+
+        if (tableAmbience != null) {
+            tableAmbience.stop();
+        }
+
+        Gdx.input.setOnscreenKeyboardVisible(false);
+        Gdx.input.setInputProcessor(null);
+
+        setScreen(openingScreen);
+
+        if (partidaAnterior != null) {
+            partidaAnterior.dispose();
+        }
+
+        if (introducaoAnterior != null) {
+            introducaoAnterior.dispose();
+        }
+
+        if (esperaAnterior != null) {
+            esperaAnterior.dispose();
+        }
+    }
+
+    private boolean tratarEncerramentoPorDesconexao(EstadoJogoResponse estado) {
+        if (!estado.getCompeticaoEncerrada() || estado.getMotivoEncerramento() != MotivoEncerramentoMensagem.DESCONEXAO) {
+            return false;
+        }
+
+        ultimoEstadoJogo = estado;
+
+        java.util.List<String> ausentes = estado.getJogadoresDesconectadosList();
+        String title = "PARTIDA ENCERRADA";
+        String message = "O prazo de reconexão terminou.";
+
+        if (ausentes.size() == 1) {
+            boolean fuiEu = ausentes.contains(nomeJogador);
+
+            title = fuiEu ? "TEMPO ESGOTADO" : "VITÓRIA POR ABANDONO";
+            message = fuiEu ? "Você não voltou à mesa a tempo.\n" + "Vitória do adversário por abandono." : "O adversário não voltou à mesa a tempo.\n" + "Você venceu por abandono.";
+
+        } else if (ausentes.size() > 1) {
+            message =
+                "Os dois jogadores perderam a conexão.\n" + "A mesa foi encerrada.";
+        }
+
+        avisarDesconexao(title, message);
+        return true;
+    }
+
+    private void avisarDesconexao(String title, String message) {
+        if (!emFluxoPartida() || avisoDesconexaoAtivo) {
+            return;
+        }
+
+        if (matchScreen == null) {
+            voltarAoMenuPorDesconexao();
+            return;
+        }
+
+        avisoDesconexaoAtivo = true;
+        retornoMenuPorDesconexaoNanos = System.nanoTime() + 6_000_000_000L;
+
+        versaoSessao++;
+        clienteJogo.pararAcompanhamento();
+
+        acompanhandoJogo = false;
+        falhaStreamingDefinitiva = true;
+        verificacaoConexaoEmAndamento = false;
+        heartbeatConfirmado = false;
+        inicioFalhaConexaoNanos = 0L;
+
+        if (getScreen() != matchScreen) {
+            setScreen(matchScreen);
+        }
+
+        int sessao = versaoSessao;
+
+        matchScreen.showDisconnectionNotice(title, message, () -> Gdx.app.postRunnable(() -> {
+                if (sessao == versaoSessao && avisoDesconexaoAtivo) {
+                    voltarAoMenuPorDesconexao();
+                }
+            })
+        );
+    }
+
+    private void verificarLimiteOffline() {
+        if (avisoDesconexaoAtivo) {
+            if (System.nanoTime() >= retornoMenuPorDesconexaoNanos) {
+                voltarAoMenuPorDesconexao();
+            }
+
+            return;
+        }
+
+        if (emFluxoPartida() && inicioFalhaConexaoNanos != 0L && System.nanoTime() - inicioFalhaConexaoNanos >= LIMITE_OFFLINE_NANOS) {
+            avisarDesconexao(
+                "CONEXÃO ENCERRADA", "Não foi possível restabelecer sua conexão.\n" + "A sessão foi encerrada neste aparelho.");
+        }
     }
 
     @Override
@@ -129,6 +274,7 @@ public class DesceUmaGame extends Game {
 
     private void showPairing() {
         versaoSessao++;
+        inicioFalhaConexaoNanos = 0L;
         clienteJogo.pararAcompanhamento();
         tempoVerificacaoConexao = 0f;
         verificacaoConexaoEmAndamento = false;
@@ -212,6 +358,7 @@ public class DesceUmaGame extends Game {
 
     private void verificarConexaoPartida() {
         if (!emFluxoPartida()
+            || avisoDesconexaoAtivo
             || codigoSala == null
             || tokenJogador == null
             || falhaStreamingDefinitiva
@@ -261,6 +408,7 @@ public class DesceUmaGame extends Game {
 
                 boolean precisaSincronizar = conexaoInterrompida;
                 conexaoInterrompida = false;
+                inicioFalhaConexaoNanos = 0L;
 
                 if (precisaSincronizar && partidaIniciada) {
                     clienteJogo.pararAcompanhamento();
@@ -309,6 +457,15 @@ public class DesceUmaGame extends Game {
         conexaoInterrompida = temporario;
         falhaStreamingDefinitiva = !temporario;
 
+        if (!temporario) {
+            voltarAoMenuPorDesconexao();
+            return;
+        }
+
+        if (inicioFalhaConexaoNanos == 0L) {
+            inicioFalhaConexaoNanos = System.nanoTime();
+        }
+
         if (matchScreen != null) {
             matchScreen.setOnlineConnectionMessage(
                 temporario
@@ -334,6 +491,7 @@ public class DesceUmaGame extends Game {
 
     private void atualizarStreaming() {
         if (waitingScreen == null
+            || avisoDesconexaoAtivo
             || !emFluxoPartida()
             || !heartbeatConfirmado
             || acompanhandoJogo
@@ -362,16 +520,15 @@ public class DesceUmaGame extends Game {
             salaPodeIniciar = false;
 
             telaAcompanhada.atualizarInicio(false, false);
-            telaAcompanhada.atualizarStatus(
-                "Recebendo estado da partida..."
-            );
+            telaAcompanhada.atualizarStatus("Recebendo estado da partida...");
         }
 
-        clienteJogo.acompanharJogo(
-            codigoSala,
-            tokenJogador,
-            estado -> {
+        clienteJogo.acompanharJogo(codigoSala, tokenJogador, estado -> {
                 if (sessao != versaoSessao || !emFluxoPartida()) {
+                    return;
+                }
+
+                if (tratarEncerramentoPorDesconexao(estado)) {
                     return;
                 }
 
@@ -380,19 +537,14 @@ public class DesceUmaGame extends Game {
                 salaPodeIniciar = false;
 
                 conexaoInterrompida = false;
+                inicioFalhaConexaoNanos = 0L;
                 ultimoEstadoJogo = estado;
 
                 if (matchScreen == null) {
                     if (estado.getCompeticaoEncerrada()) {
-                        boolean porDesconexao =
-                            estado.getMotivoEncerramento()
-                                == MotivoEncerramentoMensagem.DESCONEXAO;
+                        boolean porDesconexao = estado.getMotivoEncerramento() == MotivoEncerramentoMensagem.DESCONEXAO;
+                        telaAcompanhada.atualizarStatus(porDesconexao ? "Partida encerrada por desconexão.\nCrie uma nova mesa." : "Partida encerrada.\nCampeão: " + estado.getCampeao());
 
-                        telaAcompanhada.atualizarStatus(
-                            porDesconexao
-                                ? "Partida encerrada por desconexão.\nCrie uma nova mesa."
-                                : "Partida encerrada.\nCampeão: " + estado.getCampeao()
-                        );
                     } else {
                         showMatchIntro();
                     }
@@ -402,10 +554,7 @@ public class DesceUmaGame extends Game {
                 }
 
                 Gdx.app.log(
-                    "Rede",
-                    "Estado recebido: mao=" + estado.getMinhaMaoCount()
-                        + ", mesa=" + estado.getPecasMesaCount()
-                        + ", cava=" + estado.getPecasBaralho()
+                    "Rede", "Estado recebido: mao=" + estado.getMinhaMaoCount() + ", mesa=" + estado.getPecasMesaCount() + ", cava=" + estado.getPecasBaralho()
                 );
             },
             erro -> {
@@ -415,40 +564,37 @@ public class DesceUmaGame extends Game {
 
                 acompanhandoJogo = false;
 
-                if (ultimoEstadoJogo != null
-                    && ultimoEstadoJogo.getCompeticaoEncerrada()) {
+                if (ultimoEstadoJogo != null && ultimoEstadoJogo.getCompeticaoEncerrada()) {
                     return;
                 }
 
-                Status.Code codigo =
-                    Status.fromThrowable(erro).getCode();
+                Status.Code codigo = Status.fromThrowable(erro).getCode();
 
-                boolean temporario =
-                    codigo == Status.Code.UNAVAILABLE
-                        || codigo == Status.Code.DEADLINE_EXCEEDED
-                        || codigo == Status.Code.CANCELLED;
+                boolean temporario = codigo == Status.Code.UNAVAILABLE || codigo == Status.Code.DEADLINE_EXCEEDED || codigo == Status.Code.CANCELLED || codigo == Status.Code.RESOURCE_EXHAUSTED;
 
                 falhaStreamingDefinitiva = !temporario;
                 tempoReconexaoStreaming = 3f;
 
+                if (!temporario) {
+                    voltarAoMenuPorDesconexao();
+                    return;
+                }
+
                 if (matchScreen != null) {
-                    matchScreen.setOnlineConnectionMessage(
-                        temporario ? "Reconectando..." : "Sem conexão"
-                    );
+                    matchScreen.setOnlineConnectionMessage(temporario ? "Reconectando..." : "Sem conexão");
                 } else {
-                    telaAcompanhada.atualizarStatus(
-                        temporario
-                            ? "Conexão de jogo interrompida.\nReconectando..."
-                            : "Não foi possível acompanhar a partida.\n"
-                            + "Volte e conecte novamente."
-                    );
+                    telaAcompanhada.atualizarStatus(temporario ? "Conexão de jogo interrompida.\nReconectando..." : "Não foi possível acompanhar a partida.\n" + "Volte e conecte novamente.");
                 }
             }
         );
+
+        avisoDesconexaoAtivo = false;
+        retornoMenuPorDesconexaoNanos = 0L;
     }
 
     private void showWaiting(String codigo, String token, String nome, boolean criador) {
         versaoSessao++;
+        inicioFalhaConexaoNanos = 0L;
         clienteJogo.pararAcompanhamento();
         tempoVerificacaoConexao = 0f;
         verificacaoConexaoEmAndamento = false;
@@ -887,6 +1033,7 @@ public class DesceUmaGame extends Game {
     public void render() {
         super.render();
         atualizarEspera();
+        verificarLimiteOffline();
         verificarConexaoPartida();
         atualizarStreaming();
         updateMenuMusic();

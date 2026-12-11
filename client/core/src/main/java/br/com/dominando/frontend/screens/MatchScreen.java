@@ -5120,6 +5120,48 @@ public class MatchScreen extends ScreenAdapter {
         tableImpact.draw(stage, tableImage, tilesLayer, dt, isTableAmbienceAllowed());
     }
 
+    public void showDisconnectionNotice(String title, String message, Runnable onReturn) {
+        finalSlam.cancel();
+        onlineFinalSlamPending = false;
+
+        animatingLastOnlineStone = false;
+        afterLastOnlineStone = null;
+
+        onlineShowingEndNotice = false;
+        onlineShowingResult = false;
+        onlineFinalShown = true;
+
+        entranceFinished = true;
+        entranceTime = PREPARATION_END;
+        movingStone = false;
+
+        matchSettings.close();
+
+        intervalFade.clearActions();
+        intervalFade.remove();
+        intervalView.closeOnline();
+        afterInterval = null;
+
+        torresmoDecision.cancel();
+        limparAnimacaoTorresmoOnline();
+        clearEggReveal();
+
+        tableImpact.stop();
+        GameAudio.stop(barAmbience);
+        shuffleSound.stop();
+        dealSound.stop();
+        roundVictorySound.stop();
+        coinRewardSound.stop();
+
+        bloquearInteracaoOnline();
+        onlineHandsView.setVisible(false);
+
+        hudLayer.setVisible(true);
+        hudLayer.toFront();
+        roundResultView.toFront();
+        roundResultView.showDisconnectionNotice(title, message, onReturn);
+    }
+
     @Override
     public void render(float delta) {
         if (online) {
