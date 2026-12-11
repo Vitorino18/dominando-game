@@ -11,170 +11,292 @@ import com.badlogic.gdx.scenes.scene2d.Touchable;
 import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
-import com.badlogic.gdx.graphics.g2d.TextureRegion;
 import com.badlogic.gdx.utils.Align;
 import com.badlogic.gdx.utils.Disposable;
+import com.badlogic.gdx.graphics.g2d.NinePatch;
+import com.badlogic.gdx.scenes.scene2d.utils.NinePatchDrawable;
 
 import java.util.Locale;
 
 public class PlayerInfoView extends Group implements Disposable {
-    public static final float UI_SCALE = 1.10f;
 
-    public static final float WIDTH = 328f * UI_SCALE;
-    public static final float BODY_HEIGHT = 112f * UI_SCALE;
-    public static final float SHADOW_HEIGHT = 4f * UI_SCALE;
-    public static final float TOTAL_HEIGHT = BODY_HEIGHT + SHADOW_HEIGHT;
+    public static final float UI_SCALE = 1f;
+    public static final float WIDTH = 344f;
+    public static final float BODY_HEIGHT = 112f;
+    public static final float SHADOW_HEIGHT = 6f;
+    public static final float HEADER_HEIGHT = 54f;
+    public static final float SNACK_FOOTER_HEIGHT = 84f;
 
-    private final boolean avatarOnRight;
+    public static final float TOTAL_HEIGHT = BODY_HEIGHT + HEADER_HEIGHT + SHADOW_HEIGHT;
 
-    private final Texture backgroundTexture;
-    private final Texture normalAvatarTexture;
-    private final Texture activeAvatarTexture;
+    private static final Color CREAM = Color.valueOf("F0DCB2");
+    private static final Color GREEN = Color.valueOf("234730");
+    private static final Color BROWN = Color.valueOf("3F2412");
+    private static final Color GOLD = Color.valueOf("F0B639");
 
-    private final BitmapFont initialFont;
+    private final boolean localPlayer;
+
+    private final Texture idleCardTexture;
+    private final Texture activeCardTexture;
+    private final Texture greenCapTexture;
+    private final Texture goldCapTexture;
+
+    private final NinePatchDrawable idleCardDrawable;
+    private final NinePatchDrawable activeCardDrawable;
+    private final TextureRegionDrawable greenCapDrawable;
+    private final TextureRegionDrawable goldCapDrawable;
+
     private final BitmapFont nameFont;
-    private final BitmapFont statusFont;
+    private final BitmapFont countFont;
+    private final BitmapFont turnFont;
 
-    private final Image avatar;
     private final Image background;
+    private final Image avatar;
+
     private final Label initialLabel;
     private final Label nameLabel;
-    private final Label statusLabel;
+    private final Label countLabel;
+    private final Label turnLabel;
+    private final Label opponentMessageLabel;
 
     private int displayedCount;
     private boolean activeTurn;
+    private boolean snackVisible;
 
     public PlayerInfoView(boolean avatarOnRight, String playerName, int displayedCount) {
-        this.avatarOnRight = avatarOnRight;
-        setSize(WIDTH, TOTAL_HEIGHT);
+        localPlayer = avatarOnRight;
+
+        float height = localPlayer ? TOTAL_HEIGHT : BODY_HEIGHT + SHADOW_HEIGHT;
+
+        setSize(WIDTH, height);
         setTouchable(Touchable.disabled);
 
-        backgroundTexture = createBackground();
-        normalAvatarTexture = loadTexture("avatar-normal.png");
-        activeAvatarTexture = loadTexture("avatar-turno.png");
+        idleCardTexture = createCardTexture(false);
+        activeCardTexture = createCardTexture(true);
 
-        initialFont = createFont(Math.round(32f * UI_SCALE));
-        nameFont = createFont(Math.round(24f * UI_SCALE));
-        statusFont = createFont(Math.round(20f * UI_SCALE));
+        greenCapTexture = loadTexture("ui/score/tampinha-verde.png");
+        goldCapTexture = loadTexture("ui/score/tampinha-amarela.png");
 
-        background = new Image(backgroundTexture);
-        background.setBounds(0f, 0f, WIDTH, TOTAL_HEIGHT);
+        idleCardDrawable = new NinePatchDrawable(
+            new NinePatch(idleCardTexture, 24, 24, localPlayer ? 60 : 24, 28)
+        );
+
+        activeCardDrawable = new NinePatchDrawable(
+            new NinePatch(activeCardTexture, 24, 24, localPlayer ? 60 : 24, 28)
+        );
+        greenCapDrawable = new TextureRegionDrawable(greenCapTexture);
+        goldCapDrawable = new TextureRegionDrawable(goldCapTexture);
+
+        nameFont = createFont("LilitaOne-Regular.ttf", 42);
+        countFont = createFont("NunitoSans-Regular.ttf", 28);
+        turnFont = createFont("LilitaOne-Regular.ttf", 32);
+
+        background = new Image(idleCardDrawable);
+        background.setBounds(0f, 0f, WIDTH, height);
         addActor(background);
 
-        float avatarX = avatarOnRight ? 228f : 12f;
-        float textX = avatarOnRight ? 12f : 112f;
-        int textAlignment = avatarOnRight ? Align.right : Align.left;
-
-        avatar = new Image(normalAvatarTexture);
-        place(avatar, avatarX, 12f, 88f, 88f);
+        avatar = new Image(greenCapDrawable);
+        avatar.setBounds(18f, 20f, 76f, 81f);
         addActor(avatar);
 
-        initialLabel = new Label("", new Label.LabelStyle(initialFont, Color.valueOf("f0dcb2")));
+        initialLabel = new Label(
+            "",
+            new Label.LabelStyle(nameFont, CREAM)
+        );
         initialLabel.setAlignment(Align.center);
-        place(initialLabel, avatarX, 12f, 88f, 88f);
+        initialLabel.setBounds(18f, 20f, 76f, 81f);
+        initialLabel.setFontScale(0.85f);
         addActor(initialLabel);
 
-        nameLabel = new Label("", new Label.LabelStyle(nameFont, Color.valueOf("234730")));
-        nameLabel.setAlignment(textAlignment);
+        nameLabel = new Label("", new Label.LabelStyle(nameFont, BROWN));
         nameLabel.setEllipsis(true);
-        place(nameLabel, textX, 24f, 204f, 32f);
+        nameLabel.setBounds(112f, 58f, 212f, 44f);
         addActor(nameLabel);
 
-        statusLabel = new Label("", new Label.LabelStyle(statusFont, Color.valueOf("3f2412")));
-        statusLabel.setAlignment(textAlignment);
-        place(statusLabel, textX, 60f, 204f, 28f);
-        addActor(statusLabel);
+        countLabel = new Label("", new Label.LabelStyle(countFont, BROWN));
+        countLabel.setBounds(112f, 28f, 212f, 30f);
+        addActor(countLabel);
+
+        turnLabel = new Label("", new Label.LabelStyle(turnFont, CREAM));
+        turnLabel.setAlignment(Align.center);
+        turnLabel.setWrap(true);
+        turnLabel.setBounds(12f, BODY_HEIGHT, WIDTH - 24f, HEADER_HEIGHT);
+        turnLabel.setVisible(localPlayer);
+        addActor(turnLabel);
+
+        opponentMessageLabel = new Label("", new Label.LabelStyle(countFont, GREEN));
+        opponentMessageLabel.setFontScale(0.8f);
+        opponentMessageLabel.setAlignment(Align.center);
+        opponentMessageLabel.setEllipsis(true);
+        opponentMessageLabel.setBounds(112f, 5f, 212f, 20f);
+        opponentMessageLabel.setVisible(false);
+        addActor(opponentMessageLabel);
 
         setPlayerName(playerName);
         setDisplayedCount(displayedCount);
         setActiveTurn(false);
     }
 
-    public void setBackgroundVisible(boolean visible) {
-        background.setVisible(visible);
+    public void setSnackVisible(boolean visible) {
+        if (!localPlayer || snackVisible == visible) {
+            return;
+        }
+
+        snackVisible = visible;
+
+        float footerHeight = visible ? SNACK_FOOTER_HEIGHT : 0f;
+        float identityOffset = footerHeight - (visible ? 8f : 0f);
+
+        setHeight(TOTAL_HEIGHT + footerHeight);
+
+        background.setVisible(true);
+        background.setBounds(0f, 0f, WIDTH, getHeight());
+
+        avatar.setY(20f + identityOffset);
+        initialLabel.setY(20f + identityOffset);
+        nameLabel.setY(58f + identityOffset);
+        countLabel.setY(28f + identityOffset);
+        opponentMessageLabel.setY(5f + identityOffset);
+
+        turnLabel.setY(BODY_HEIGHT + footerHeight);
     }
 
     public void setPlayerName(String name) {
-        String displayedName = name == null ? "" : name.trim();
+        String value = name == null ? "" : name.trim();
 
-        if (displayedName.isEmpty()) {
-            displayedName = "Jogador";
+        if (value.isEmpty()) {
+            value = "Jogador";
         }
 
-        nameLabel.setText(displayedName);
+        nameLabel.setFontScale(1f);
+        nameLabel.setText(value.toUpperCase(Locale.ROOT));
 
-        int firstCharacter = displayedName.codePointAt(0);
-        String initial = new String(Character.toChars(firstCharacter));
+        float naturalWidth = nameLabel.getPrefWidth();
 
-        initialLabel.setText(initial.toUpperCase(Locale.ROOT));
+        float availableWidth = nameLabel.getWidth();
+
+        if (naturalWidth > availableWidth) {
+            nameLabel.setFontScale(
+                Math.max(0.7f, availableWidth / naturalWidth)
+            );
+        }
+
+        int firstCharacter = value.codePointAt(0);
+        String initial = new String(
+            Character.toChars(firstCharacter)
+        );
+
+        initialLabel.setText(
+            initial.toUpperCase(Locale.ROOT)
+        );
     }
 
     public void setDisplayedCount(int count) {
         if (count < 0) {
-            throw new IllegalArgumentException("A quantidade de pedras nao pode ser negativa");
+            throw new IllegalArgumentException(
+                "A quantidade de pedras não pode ser negativa."
+            );
         }
 
         displayedCount = count;
-        refreshStatus();
+
+        String suffix = displayedCount == 1 ? "pedra" : "pedras";
+        countLabel.setText(displayedCount + " " + suffix);
     }
 
     public void setActiveTurn(boolean active) {
         activeTurn = active;
-        Texture selectedTexture = active ? activeAvatarTexture : normalAvatarTexture;
-        avatar.setDrawable(new TextureRegionDrawable(new TextureRegion(selectedTexture)));
-        refreshStatus();
+
+        avatar.setDrawable(active ? goldCapDrawable : greenCapDrawable);
+
+        initialLabel.setColor(active ? BROWN : CREAM);
+
+        background.setDrawable(
+            active ? activeCardDrawable : idleCardDrawable
+        );
+
+        opponentMessageLabel.setVisible(false);
+
+        if (localPlayer) {
+            turnLabel.setColor(active ? BROWN : CREAM);
+            setHeaderText(
+                active ? "SUA VEZ" : "VEZ DO ADVERSÁRIO"
+            );
+        }
     }
 
     public void setTurnPrompt(String prompt) {
-        statusLabel.setText(prompt);
-    }
+        String message = prompt == null ? "" : prompt.trim();
 
-    private void refreshStatus() {
-        if (avatarOnRight && activeTurn) {
-            statusLabel.setText("Sua Vez");
-            return;
+        if (localPlayer) {
+            if (message.isEmpty()) {message = activeTurn ? "SUA VEZ" : "VEZ DO ADVERSÁRIO";}
+            setHeaderText(message);
+        } else {
+            opponentMessageLabel.setText(message);
+            opponentMessageLabel.setVisible(!message.isEmpty());
         }
-
-        String suffix = displayedCount == 1 ? "pedra" : "pedras";
-        statusLabel.setText(displayedCount + " " + suffix);
     }
 
-    private void place(com.badlogic.gdx.scenes.scene2d.Actor actor, float x, float top, float width, float height) {
-        actor.setBounds(x * UI_SCALE, TOTAL_HEIGHT - (top + height) * UI_SCALE, width * UI_SCALE, height * UI_SCALE);
-        actor.setTouchable(Touchable.disabled);
+    public void setBackgroundVisible(boolean visible) {
+        background.setVisible(visible);
     }
 
-    private Texture loadTexture(String filename) {
-        Texture texture = new Texture(Gdx.files.internal("ui/profile/" + filename));
+    private void setHeaderText(String text) {
+        String value = text.toUpperCase(Locale.ROOT);
+        turnLabel.setFontScale(value.length() > 24 ? 0.78f : 1f);
+        turnLabel.setText(value);
+    }
+
+    private Texture loadTexture(String path) {
+        Texture texture = new Texture(Gdx.files.internal(path));
         texture.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
         return texture;
     }
 
-    private BitmapFont createFont(int size) {
-        FreeTypeFontGenerator generator = new FreeTypeFontGenerator(Gdx.files.internal("fonts/NunitoSans-Regular.ttf"));
+    private BitmapFont createFont(String filename, int size) {
+        FreeTypeFontGenerator generator = new FreeTypeFontGenerator(
+            Gdx.files.internal("fonts/" + filename)
+        );
 
         try {
-            FreeTypeFontGenerator.FreeTypeFontParameter parameter = new FreeTypeFontGenerator.FreeTypeFontParameter();
-            parameter.size = size;
-            parameter.characters = FreeTypeFontGenerator.DEFAULT_CHARS + "áàâãéêíóôõúüçÁÀÂÃÉÊÍÓÔÕÚÜÇ";
-            parameter.minFilter = Texture.TextureFilter.Linear;
-            parameter.magFilter = Texture.TextureFilter.Linear;
+            FreeTypeFontGenerator.FreeTypeFontParameter config = new FreeTypeFontGenerator.FreeTypeFontParameter();
 
-            return generator.generateFont(parameter);
+            config.size = size;
+            config.characters = FreeTypeFontGenerator.DEFAULT_CHARS + "áàâãéêíóôõúüçÁÀÂÃÉÊÍÓÔÕÚÜÇ";
+            config.minFilter = Texture.TextureFilter.Linear;
+            config.magFilter = Texture.TextureFilter.Linear;
+
+            return generator.generateFont(config);
         } finally {
             generator.dispose();
         }
     }
-    private Texture createBackground() {
-        Pixmap pixmap = new Pixmap(656, 232, Pixmap.Format.RGBA8888);
+
+    private Texture createCardTexture(boolean active) {
+        int width = Math.round(WIDTH);
+        int body = Math.round(BODY_HEIGHT);
+        int header = localPlayer ? Math.round(HEADER_HEIGHT) : 0;
+        int height = body + header;
+
+        Pixmap pixmap = new Pixmap(width, height + Math.round(SHADOW_HEIGHT), Pixmap.Format.RGBA8888);
 
         try {
-            pixmap.setColor(Color.valueOf("3F2412"));
-            fillRounded(pixmap, 0, 8, 656, 224, 112);
-            fillRounded(pixmap, 0, 0, 656, 224, 112);
+            pixmap.setColor(0f, 0f, 0f, 0f);
+            pixmap.fill();
 
-            pixmap.setColor(Color.valueOf("F0DCB2"));
-            fillRounded(pixmap, 6, 6, 644, 212, 106);
+            pixmap.setColor(0.12f, 0.06f, 0.02f, 0.4f);
+            fillRounded(pixmap, 0, 6, width, height, 22);
+
+            pixmap.setColor(BROWN);
+            fillRounded(pixmap, 0, 0, width, height, 22);
+            pixmap.setColor(CREAM);
+            fillRounded(pixmap, 3, 3, width - 6, height - 6, 19);
+
+            if (localPlayer) {
+                pixmap.setColor(active ? GOLD : GREEN);
+                fillRounded(pixmap, 3, 3, width - 6, header, 19);
+                pixmap.fillRectangle(3, 25, width - 6, header - 22);
+            }
 
             Texture texture = new Texture(pixmap);
             texture.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
@@ -197,11 +319,13 @@ public class PlayerInfoView extends Group implements Disposable {
 
     @Override
     public void dispose() {
-        backgroundTexture.dispose();
-        normalAvatarTexture.dispose();
-        activeAvatarTexture.dispose();
-        initialFont.dispose();
+        idleCardTexture.dispose();
+        activeCardTexture.dispose();
+        greenCapTexture.dispose();
+        goldCapTexture.dispose();
+
         nameFont.dispose();
-        statusFont.dispose();
+        countFont.dispose();
+        turnFont.dispose();
     }
 }

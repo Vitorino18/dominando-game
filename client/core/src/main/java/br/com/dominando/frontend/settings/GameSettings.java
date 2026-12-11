@@ -64,4 +64,13 @@ public class GameSettings {
         preferences.putBoolean(VIBRATION, enabled);
         preferences.flush();
     }
+
+    public boolean isTutorialCompleted() {
+        return preferences.getBoolean("tutorial-completed", false);
+    }
+
+    public void setTutorialCompleted(boolean completed) {
+        preferences.putBoolean("tutorial-completed", completed);
+        preferences.flush();
+    }
 }

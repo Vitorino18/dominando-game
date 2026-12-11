@@ -41,15 +41,52 @@ public class OpeningButtons implements Disposable {
             generator.dispose();
         }
 
-        clickSound = GameAudio.newSound(
-            Gdx.files.internal("audio/clique-botao.wav")
-        );
+        clickSound = GameAudio.newSound(Gdx.files.internal("audio/clique-botao.wav"));
     }
 
     private void playClickSound() {
         if (gameSettings.isSoundEffectsEnabled()) {
             GameAudio.play(clickSound, 1f);
         }
+    }
+
+    public TextButton createTutorialButton(Runnable onClick) {
+        TextButton.TextButtonStyle style = new TextButton.TextButtonStyle();
+
+        style.font = font;
+        style.fontColor = brown;
+        style.up = createTutorialBackground(false);
+        style.down = createTutorialBackground(true);
+        style.pressedOffsetY = -4f;
+
+        TextButton button = new TextButton("APRENDA A JOGAR", style);
+        button.padBottom(6f);
+        button.getLabel().setFontScale(0.86f);
+        button.setBounds(765f, 166f, 390f, 72f);
+        button.addListener(new ClickListener() {
+            @Override
+            public void clicked(InputEvent event, float x, float y){
+                playClickSound();
+                onClick.run();
+            }
+        });
+
+        return button;
+    }
+
+    private TextureRegionDrawable createTutorialBackground(boolean pressed) {
+        Pixmap pixmap = new Pixmap(390, 72, Pixmap.Format.RGBA8888);
+
+        pixmap.setColor(brown);
+        fillRoundedRectangle(pixmap, 0, 6, 390, 66, 12);
+
+        int top = pressed ? 4 : 0;
+        fillRoundedRectangle(pixmap, 0, top, 390, 66, 12);
+
+        pixmap.setColor(Color.valueOf(pressed ? "DDA027" : "F0B639"));
+        fillRoundedRectangle(pixmap, 3, top + 3, 384, 60, 9);
+
+        return createDrawable(pixmap);
     }
 
     public TextButton createEnterButton(Runnable onClick) {
@@ -75,20 +112,27 @@ public class OpeningButtons implements Disposable {
     }
 
     public ImageButton createSettingsButton(Runnable onClick) {
-        Texture icon = new Texture(Gdx.files.internal("ui/icons/engrenagem.png"));
+        Texture cap = new Texture(Gdx.files.internal("ui/score/tampinha-amarela.png"));
+        cap.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
+        textures.add(cap);
 
+        Texture icon = new Texture(Gdx.files.internal("ui/icons/engrenagem.png"));
         icon.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
         textures.add(icon);
 
+        TextureRegionDrawable capDrawable = new TextureRegionDrawable(new TextureRegion(cap));
         ImageButton.ImageButtonStyle style = new ImageButton.ImageButtonStyle();
-        style.up = createCircleBackground("F0DCB2");
-        style.down = createCircleBackground("DFC795");
+
+        style.up = capDrawable;
+        style.down = capDrawable.tint(Color.valueOf("D3A954"));
         style.imageUp = new TextureRegionDrawable(new TextureRegion(icon));
-        style.pressedOffsetY = -2f;
+        style.pressedOffsetY = -3f;
 
         ImageButton button = new ImageButton(style);
-        button.getImageCell().size(48f, 48f);
-        button.setBounds(1764f,936f,96f,96f);
+        button.padBottom(8f);
+        button.getImageCell().size(44f, 44f);
+        button.setBounds(1756f, 924f, 112f, 120f);
+
         button.addListener(new ClickListener() {
             @Override
             public void clicked(InputEvent event, float x, float y) {
@@ -96,6 +140,7 @@ public class OpeningButtons implements Disposable {
                 onClick.run();
             }
         });
+
         return button;
     }
 

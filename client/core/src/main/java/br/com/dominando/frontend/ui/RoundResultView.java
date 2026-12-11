@@ -126,6 +126,29 @@ public final class RoundResultView extends Group implements Disposable {
         addActor(matchCelebration);
     }
 
+    public void showDisconnectionNotice(String title, String message, Runnable onReturn) {
+        clearActions();
+        resetContent();
+
+        closedRoundDimmer.setVisible(true);
+        description.setVisible(false);
+
+        finalReceipt.show(false, 0, 0);
+        finalReceipt.showReturnOnly(title, message);
+
+        finalReceipt.scores.setVisible(false);
+        finalReceipt.detail.setWrap(true);
+        finalReceipt.detail.setBounds(110f, 370f, 480f, 150f);
+        finalReceipt.returnOverride = onReturn;
+        finalReceipt.returnToStartButton.setText("VOLTAR AO MENU");
+        finalReceipt.returnToStartButton.setY(188f);
+        finalReceipt.receiptFooter.setText("Voltando ao menu em instantes...");
+        finalReceipt.receiptFooter.setVisible(true);
+
+        setTouchable(Touchable.enabled);
+        reveal();
+    }
+
     private Texture createCapGlow() {
         int size = 128;
         Pixmap pixmap = new Pixmap(size, size, Pixmap.Format.RGBA8888);
@@ -345,8 +368,31 @@ public final class RoundResultView extends Group implements Disposable {
         showMatchWinner(humanWon, human, opponent);
 
         finalReceipt.playAgainButton.setVisible(false);
+        finalReceipt.returnToStartButton.setPosition((finalReceipt.getWidth() - finalReceipt.returnToStartButton.getWidth()) / 2f, 188f);
         finalReceipt.returnToStartButton.setText("VOLTAR ÀS MESAS");
         finalReceipt.receiptFooter.setText("Bora outra? Crie uma nova mesa.");
+    }
+
+    public void showOnlineRoundNotice(boolean mesaFechada, boolean humanWon) {
+        resetContent();
+
+        closedRoundDimmer.setVisible(true);
+
+        showTitle(
+            mesaFechada ? closedTitle : null,
+            mesaFechada ? "MESA FECHADA" : "RODADA ENCERRADA"
+        );
+
+        description.setPosition(510f, 540f);
+        description.setText(
+            mesaFechada
+                ? "A cava acabou e ninguém consegue jogar."
+                : "A rodada terminou."
+        );
+        description.setVisible(true);
+
+        showWinningCap(humanWon);
+        reveal();
     }
 
     public void showOnlineDisconnection(int human, int opponent) {
@@ -464,6 +510,7 @@ public final class RoundResultView extends Group implements Disposable {
         private final TextButton returnToStartButton;
         private Runnable acceptRematch;
         private final Group scores = new Group();
+        private Runnable returnOverride;
 
         FinalReceipt(Runnable onReturnToStart, Runnable onPlayAgain) {
             setBounds(610f, 120f, 700f, 840f);
@@ -499,8 +546,14 @@ public final class RoundResultView extends Group implements Disposable {
             scores.addActor(opponentScore);
             addActor(scores);
 
-            returnToStartButton = createFinalButton("VOLTAR AO INÍCIO", 244f, CREAM, GREEN, onReturnToStart);
-            addActor(returnToStartButton);
+            returnToStartButton = createFinalButton("VOLTAR AO INÍCIO", 244f, CREAM, GREEN, () -> {
+                    if (returnOverride != null) {
+                        returnOverride.run();
+                    } else {
+                        onReturnToStart.run();
+                    }
+                }
+            );            addActor(returnToStartButton);
 
             playAgainButton = createFinalButton("JOGAR DE NOVO", 136f, Color.valueOf("F0B639"), BROWN, () -> {
                     onUiClick.run();
@@ -534,6 +587,10 @@ public final class RoundResultView extends Group implements Disposable {
 
 
         void show(boolean humanWon, int human, int opponent) {
+            returnOverride = null;
+            returnToStartButton.setPosition(130f, 244f);
+            scores.setVisible(true);
+            detail.setWrap(false);
             scores.setY(0f);
             detail.setBounds(110f, 508f, 480f, 32f);
             receiptFooter.setVisible(true);

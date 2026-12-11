@@ -8,7 +8,6 @@ import java.util.Random;
 public final class LocalDominoRound {
     public enum Player {
         HUMAN, OPPONENT;
-
         private Player other() {
             return this == HUMAN ? OPPONENT : HUMAN;
         }
@@ -28,7 +27,6 @@ public final class LocalDominoRound {
         public boolean isDouble() {
             return first == second;
         }
-
         private boolean matches(int value) {
             return first == value || second == value;
         }
@@ -89,6 +87,54 @@ public final class LocalDominoRound {
                 && (humanDouble == null || opponentDouble.first > humanDouble.first);
             turn = opponentStarts ? Player.OPPONENT : Player.HUMAN;
             requiredOpeningStone = opponentStarts ? opponentDouble : humanDouble;
+        }
+    }
+
+    private LocalDominoRound() {}
+
+    public static LocalDominoRound createPractice(int[][] humanValues, int[][] opponentValues, int[][] stockValues, Player startingPlayer){
+        if (startingPlayer == null) {
+            throw new IllegalArgumentException("O treino precisa de um jogador inicial.");
+        }
+
+        LocalDominoRound practice = new LocalDominoRound();
+        boolean[][] used = new boolean[7][7];
+
+        addPracticeStones(practice.humanHand, humanValues, used);
+        addPracticeStones(practice.opponentHand, opponentValues, used);
+        addPracticeStones(practice.stock, stockValues, used);
+
+        if (practice.humanHand.isEmpty() || practice.opponentHand.isEmpty()) {
+            throw new IllegalArgumentException("Os dois jogadores precisam ter peças no treino.");
+        }
+
+        Collections.reverse(practice.stock);
+
+        practice.turn = startingPlayer;
+        practice.requiredOpeningStone = highestDouble(practice.mutableHand(startingPlayer));
+
+        return practice;
+    }
+
+    private static void addPracticeStones(List<Stone> destination, int[][] values, boolean[][] used) {
+        if (values == null) {
+            throw new IllegalArgumentException("Informe as peças do cenário.");
+        }
+
+        for (int[] pair : values) {
+            if (pair == null || pair.length != 2 || pair[0] < 0 || pair[0] > 6 || pair[1] < 0 || pair[1] > 6) {
+                throw new IllegalArgumentException("Cada peça precisa de dois valores entre 0 e 6.");
+            }
+
+            int low = Math.min(pair[0], pair[1]);
+            int high = Math.max(pair[0], pair[1]);
+
+            if (used[low][high]) {
+                throw new IllegalArgumentException("Uma peça apareceu duas vezes no cenário.");
+            }
+
+            used[low][high] = true;
+            destination.add(new Stone(pair[0], pair[1]));
         }
     }
 
