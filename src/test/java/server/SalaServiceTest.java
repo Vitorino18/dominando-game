@@ -1,12 +1,18 @@
 package server;
 
 import br.com.dominando.server.*;
+import br.com.dominando.grpc.EstadoJogoResponse;
+import br.com.dominando.service.SalaService;
+import io.grpc.stub.StreamObserver;
+
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 public class SalaServiceTest {
+
     private SalaService service;
 
     @BeforeEach
@@ -14,28 +20,107 @@ public class SalaServiceTest {
         service = new SalaService();
     }
 
+    @AfterEach
+    void finalizar() {
+        service.encerrar();
+    }
+
+    // ==========================================
+    // MÉTODOS AUXILIARES
+    // ==========================================
+
+    private StreamObserver<EstadoJogoResponse> criarObservador() {
+
+        return new StreamObserver<EstadoJogoResponse>() {
+
+            @Override
+            public void onNext(EstadoJogoResponse estado) {
+            }
+
+            @Override
+            public void onError(Throwable throwable) {
+            }
+
+            @Override
+            public void onCompleted() {
+            }
+        };
+    }
+
+    private void conectarJogador(
+            Sala sala,
+            ParticipanteSala participante) {
+
+        String token = participante.getToken();
+
+        sala.registrarHeartbeat(token);
+
+        sala.acompanharJogo(
+                token,
+                criarObservador(),
+                Runnable::run
+        );
+    }
+
+    private void conectarJogadores(
+            Sala sala,
+            ParticipanteSala segundoJogador) {
+
+        conectarJogador(sala, sala.getCriador());
+        conectarJogador(sala, segundoJogador);
+
+        assertTrue(sala.podeIniciar());
+    }
+
+    // ==========================================
+    // TESTES DE PARTICIPANTES E AUTORIZAÇÃO
+    // ==========================================
+
     @Test
     void deveIdentificarJogadorPeloToken() {
-        Sala sala = new Sala("AB12CD", "Vitor");
-        ParticipanteSala yago = sala.adicionarJogador("Yago");
 
-        assertSame(yago, sala.buscarPorToken(yago.getToken()));
+        Sala sala = service.criarSala("Vitor");
+
+        ParticipanteSala yago =
+                sala.adicionarJogador("Yago");
+
+        assertSame(
+                yago,
+                sala.buscarPorToken(yago.getToken())
+        );
     }
 
     @Test
     void somenteCriadorPodeIniciarPartida() {
-        Sala sala = new Sala("AB12CD", "Vitor");
-        ParticipanteSala yago = sala.adicionarJogador("Yago");
-        assertThrows(SecurityException.class, () -> sala.iniciarPartida(yago.getToken()));
+
+        Sala sala = service.criarSala("Vitor");
+
+        ParticipanteSala yago =
+                sala.adicionarJogador("Yago");
+
+        conectarJogadores(sala, yago);
+
+        assertThrows(
+                SecurityException.class,
+                () -> sala.iniciarPartida(yago.getToken())
+        );
 
         assertFalse(sala.isIniciada());
     }
 
     @Test
     void criadorPodeIniciarComDoisJogadores() {
-        Sala sala = new Sala("AB12CD", "Vitor");
-        sala.adicionarJogador("Yago");
-        String tokenCriador = sala.getCriador().getToken();
+
+        Sala sala = service.criarSala("Vitor");
+
+        ParticipanteSala yago =
+                sala.adicionarJogador("Yago");
+
+        conectarJogadores(sala, yago);
+
+        String tokenCriador =
+                sala.getCriador().getToken();
+
         sala.iniciarPartida(tokenCriador);
 
         assertTrue(sala.isIniciada());
@@ -44,22 +129,42 @@ public class SalaServiceTest {
 
     @Test
     void naoDeveAceitarTerceiroJogador() {
-        Sala sala = new Sala("AB12CD", "Vitor");
+
+        Sala sala = service.criarSala("Vitor");
+
         sala.adicionarJogador("Yago");
 
-        assertThrows(IllegalStateException.class, () -> sala.adicionarJogador("Lucas"));
+        assertThrows(
+                IllegalStateException.class,
+                () -> sala.adicionarJogador("Lucas")
+        );
     }
 
     @Test
     void naoDeveIniciarComTokenInvalido() {
-        Sala sala = new Sala("AB12CD", "Vitor");
-        sala.adicionarJogador("Yago");
 
-        assertThrows(SecurityException.class, () -> sala.iniciarPartida("TOKEN-INVALIDO"));
+        Sala sala = service.criarSala("Vitor");
+
+        ParticipanteSala yago =
+                sala.adicionarJogador("Yago");
+
+        conectarJogadores(sala, yago);
+
+        assertThrows(
+                SecurityException.class,
+                () -> sala.iniciarPartida("TOKEN-INVALIDO")
+        );
+
+        assertFalse(sala.isIniciada());
     }
+
+    // ==========================================
+    // TESTES DE GERENCIAMENTO DE SALAS
+    // ==========================================
 
     @Test
     void deveCriarSalaComCodigoDeSeisCaracteres() {
+
         Sala sala = service.criarSala("Vitor");
 
         assertNotNull(sala);
@@ -70,60 +175,203 @@ public class SalaServiceTest {
 
     @Test
     void deveCriarSalasComCodigosDiferentes() {
+
         Sala sala1 = service.criarSala("Vitor");
         Sala sala2 = service.criarSala("Lucas");
 
-        assertNotEquals(sala1.getCodigo(), sala2.getCodigo());
+        assertNotEquals(
+                sala1.getCodigo(),
+                sala2.getCodigo()
+        );
     }
 
     @Test
     void deveBuscarSalaPeloCodigo() {
+
         Sala sala = service.criarSala("Vitor");
-        Sala encontrada = service.buscarSala(sala.getCodigo().toLowerCase());
+
+        Sala encontrada = service.buscarSala(
+                sala.getCodigo().toLowerCase()
+        );
 
         assertSame(sala, encontrada);
     }
 
     @Test
     void devePermitirEntradaDoSegundoJogador() {
+
         Sala sala = service.criarSala("Vitor");
-        service.entrarNaSala(sala.getCodigo(), "Yago");
+
+        service.entrarNaSala(
+                sala.getCodigo(),
+                "Yago"
+        );
 
         assertEquals(2, sala.getJogadores().size());
-        assertTrue(sala.podeIniciar());
-    }
 
+        assertTrue(
+                sala.getJogadores().contains("Yago")
+        );
+
+        // Entrar na sala não significa estar conectado.
+        assertFalse(sala.podeIniciar());
+    }
 
     @Test
     void deveRejeitarSalaInexistente() {
-        assertThrows(IllegalArgumentException.class, () -> service.entrarNaSala("XXXXXX", "Yago"));
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.entrarNaSala("XXXXXX", "Yago")
+        );
     }
 
     @Test
     void deveIniciarSalaComDoisJogadores() {
+
         Sala sala = service.criarSala("Vitor");
 
-        service.entrarNaSala(sala.getCodigo(), "Yago");
-        service.iniciarSala(sala.getCodigo(), sala.getCriador().getToken());
+        ParticipanteSala yago = service.entrarNaSala(
+                sala.getCodigo(),
+                "Yago"
+        );
+
+        conectarJogadores(sala, yago);
+
+        service.iniciarSala(
+                sala.getCodigo(),
+                sala.getCriador().getToken()
+        );
 
         assertTrue(sala.isIniciada());
         assertNotNull(sala.getPartidaGeral());
-        assertNotNull(sala.getPartidaGeral().getPartidaAtual());
+
+        assertNotNull(
+                sala.getPartidaGeral().getPartidaAtual()
+        );
     }
 
     @Test
     void naoDeveIniciarSalaComUmJogador() {
+
         Sala sala = service.criarSala("Vitor");
 
-        assertThrows(IllegalStateException.class, () -> service.iniciarSala(sala.getCodigo(),sala.getCriador().getToken()));
+        conectarJogador(sala, sala.getCriador());
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.iniciarSala(
+                        sala.getCodigo(),
+                        sala.getCriador().getToken()
+                )
+        );
+
+        assertFalse(sala.isIniciada());
     }
 
     @Test
     void deveRemoverSala() {
+
         Sala sala = service.criarSala("Vitor");
 
-        assertTrue(service.removerSala(sala.getCodigo()));
-        assertNull(service.buscarSala(sala.getCodigo()));
+        assertTrue(
+                service.removerSala(sala.getCodigo())
+        );
+
+        assertNull(
+                service.buscarSala(sala.getCodigo())
+        );
+
         assertEquals(0, service.quantidadeSalas());
+    }
+
+    // ==========================================
+    // TESTES DE CONEXÃO
+    // ==========================================
+
+    @Test
+    void naoDeveIniciarComDoisJogadoresDesconectados() {
+
+        Sala sala = service.criarSala("Vitor");
+
+        sala.adicionarJogador("Yago");
+
+        assertFalse(sala.podeIniciar());
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> sala.iniciarPartida(
+                        sala.getCriador().getToken()
+                )
+        );
+
+        assertFalse(sala.isIniciada());
+        assertNull(sala.getPartidaGeral());
+    }
+
+    @Test
+    void naoDeveIniciarComApenasUmJogadorConectado() {
+
+        Sala sala = service.criarSala("Vitor");
+
+        sala.adicionarJogador("Yago");
+
+        conectarJogador(sala, sala.getCriador());
+
+        assertFalse(sala.podeIniciar());
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> sala.iniciarPartida(
+                        sala.getCriador().getToken()
+                )
+        );
+
+        assertFalse(sala.isIniciada());
+    }
+
+    @Test
+    void naoDeveIniciarSomenteComHeartbeats() {
+
+        Sala sala = service.criarSala("Vitor");
+
+        ParticipanteSala yago =
+                sala.adicionarJogador("Yago");
+
+        sala.registrarHeartbeat(
+                sala.getCriador().getToken()
+        );
+
+        sala.registrarHeartbeat(yago.getToken());
+
+        assertFalse(sala.podeIniciar());
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> sala.iniciarPartida(
+                        sala.getCriador().getToken()
+                )
+        );
+
+        assertFalse(sala.isIniciada());
+    }
+
+    @Test
+    void devePermitirInicioQuandoAmbosEstiveremConectados() {
+
+        Sala sala = service.criarSala("Vitor");
+
+        ParticipanteSala yago =
+                sala.adicionarJogador("Yago");
+
+        assertFalse(sala.podeIniciar());
+
+        conectarJogador(sala, sala.getCriador());
+
+        assertFalse(sala.podeIniciar());
+
+        conectarJogador(sala, yago);
+
+        assertTrue(sala.podeIniciar());
     }
 }

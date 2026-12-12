@@ -10,7 +10,7 @@ public class ParticipanteSala {
     private volatile long ultimoHeartbeatNanos;
 
     public ParticipanteSala(String nome, boolean criador) {
-        this.nome = nome;
+        this.nome =  validarNome(nome);
         this.criador = criador;
         this.token = UUID.randomUUID().toString();
         registrarHeartbeat();

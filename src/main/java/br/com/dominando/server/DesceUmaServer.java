@@ -1,6 +1,6 @@
 package br.com.dominando.server;
+import br.com.dominando.service.SalaService;
 import io.grpc.Server;
-import io.grpc.ServerBuilder;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import java.io.IOException;
 import java.net.InetSocketAddress;

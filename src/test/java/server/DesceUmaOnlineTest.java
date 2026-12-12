@@ -1,16 +1,27 @@
+
 package server;
 
 import br.com.dominando.grpc.*;
+import br.com.dominando.server.ConfiguracaoServidor;
 
 import io.grpc.*;
 import io.grpc.stub.StreamObserver;
 
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+@EnabledIfSystemProperty(
+        named = "desceuma.online",
+        matches = "true"
+)
 class DesceUmaOnlineTest {
 
     private static final String HOST = "glaring-surging-saga.ngrok-free.dev";
@@ -30,6 +41,19 @@ class DesceUmaOnlineTest {
     private String token1;
     private String token2;
 
+    private ObservadorEstado observador1;
+    private ObservadorEstado observador2;
+
+    private ScheduledExecutorService executorHeartbeat;
+
+    private volatile boolean heartbeatJogador1 = true;
+    private volatile boolean heartbeatJogador2 = true;
+
+    private final AtomicReference<Throwable> erroHeartbeat =
+            new AtomicReference<>();
+
+    // CONFIGURAÇÃO DOS CLIENTES //
+
     @BeforeEach
     void configurar() {
 
@@ -46,14 +70,59 @@ class DesceUmaOnlineTest {
         async2 = DesceUmaServiceGrpc.newStub(canal2);
     }
 
+    // ENCERRAMENTO DOS CLIENTES //
+
     @AfterEach
     void finalizar() throws InterruptedException {
 
-        canal1.shutdownNow();
-        canal2.shutdownNow();
+        heartbeatJogador1 = false;
+        heartbeatJogador2 = false;
 
-        canal1.awaitTermination(5, TimeUnit.SECONDS);
-        canal2.awaitTermination(5, TimeUnit.SECONDS);
+        if (executorHeartbeat != null) {
+
+            executorHeartbeat.shutdown();
+
+            if (!executorHeartbeat.awaitTermination(
+                    5, TimeUnit.SECONDS)) {
+
+                executorHeartbeat.shutdownNow();
+
+                executorHeartbeat.awaitTermination(
+                        5, TimeUnit.SECONDS
+                );
+            }
+        }
+
+        if (observador1 != null) {
+            observador1.cancelar();
+        }
+
+        if (observador2 != null) {
+            observador2.cancelar();
+        }
+
+        if (canal1 != null) {
+
+            canal1.shutdownNow();
+
+            canal1.awaitTermination(
+                    5, TimeUnit.SECONDS
+            );
+        }
+
+        if (canal2 != null) {
+
+            canal2.shutdownNow();
+
+            canal2.awaitTermination(
+                    5, TimeUnit.SECONDS
+            );
+        }
+
+        assertNull(
+                erroHeartbeat.get(),
+                "Ocorreu uma falha no envio de heartbeat."
+        );
     }
 
     // ==========================================
@@ -65,8 +134,13 @@ class DesceUmaOnlineTest {
 
         criarSala();
 
+        assertNotNull(codigoSala);
+        assertNotNull(token1);
+
         assertFalse(codigoSala.isBlank());
         assertFalse(token1.isBlank());
+
+        assertEquals(6, codigoSala.length());
 
         System.out.println(
                 "[ONLINE] Sala criada: " + codigoSala
@@ -83,7 +157,10 @@ class DesceUmaOnlineTest {
         criarSala();
         entrarNaSala();
 
+        assertNotNull(token2);
+
         assertFalse(token2.isBlank());
+
         assertNotEquals(token1, token2);
 
         System.out.println(
@@ -96,9 +173,32 @@ class DesceUmaOnlineTest {
     // ==========================================
 
     @Test
-    void deveIniciarPartidaPelaInternet() {
+    void deveIniciarPartidaPelaInternet()
+            throws Exception {
 
         prepararPartida();
+
+        EstadoJogoResponse estado =
+                consultarEstado(cliente1, token1);
+
+        assertEquals(
+                FasePartidaMensagem.EM_ANDAMENTO,
+                estado.getFase()
+        );
+
+        assertEquals(1, estado.getNumeroRodada());
+
+        assertEquals(2, estado.getJogadoresCount());
+
+        assertFalse(estado.getPartidaPausada());
+
+        assertFalse(estado.getCompeticaoEncerrada());
+
+        assertTrue(
+                estado.getJogadoresList()
+                        .stream()
+                        .allMatch(JogadorMensagem::getConectado)
+        );
 
         System.out.println(
                 "[ONLINE] Partida iniciada com sucesso."
@@ -110,7 +210,8 @@ class DesceUmaOnlineTest {
     // ==========================================
 
     @Test
-    void deveConsultarEstadoPelaInternet() {
+    void deveConsultarEstadoPelaInternet()
+            throws Exception {
 
         prepararPartida();
 
@@ -126,6 +227,9 @@ class DesceUmaOnlineTest {
         assertEquals(2, estado1.getJogadoresCount());
         assertEquals(2, estado2.getJogadoresCount());
 
+        assertEquals(7, estado1.getMinhaMaoCount());
+        assertEquals(7, estado2.getMinhaMaoCount());
+
         assertTrue(
                 estado1.getJogadoresList()
                         .stream()
@@ -140,8 +244,45 @@ class DesceUmaOnlineTest {
                                 j.getNome().equals("Yago"))
         );
 
+        assertEquals(
+                estado1.getJogadorDaVez(),
+                estado2.getJogadorDaVez()
+        );
+
+        assertEquals(
+                estado1.getPecasMesaList(),
+                estado2.getPecasMesaList()
+        );
+
+        assertEquals(
+                estado1.getPecasBaralho(),
+                estado2.getPecasBaralho()
+        );
+
+        assertFalse(estado1.getPartidaPausada());
+        assertFalse(estado2.getPartidaPausada());
+
+        // Verifica a privacidade das mãos.
+
+        for (PecaMensagem peca :
+                estado1.getMinhaMaoList()) {
+
+            assertFalse(
+                    estado2.getMinhaMaoList()
+                            .contains(peca)
+            );
+        }
+
         System.out.println(
                 "[ONLINE] Ambos receberam o estado do jogo."
+        );
+
+        System.out.println(
+                "[ONLINE] Estado sincronizado."
+        );
+
+        System.out.println(
+                "[ONLINE] Privacidade das mãos preservada."
         );
     }
 
@@ -155,44 +296,67 @@ class DesceUmaOnlineTest {
 
         prepararPartida();
 
-        ObservadorEstado jogador1 =
-                new ObservadorEstado();
+        assertTrue(
+                observador1.aguardarPrimeiroEstado()
+        );
 
-        ObservadorEstado jogador2 =
-                new ObservadorEstado();
+        assertTrue(
+                observador2.aguardarPrimeiroEstado()
+        );
 
-        try {
+        aguardarPresenca(true, true);
 
-            jogador1.iniciar(
-                    async1,
-                    criarRequest(token1)
-            );
+        assertNull(observador1.erro);
+        assertNull(observador2.erro);
 
-            jogador2.iniciar(
-                    async2,
-                    criarRequest(token2)
-            );
+        assertNotNull(observador1.ultimoEstado);
+        assertNotNull(observador2.ultimoEstado);
 
-            assertTrue(jogador1.aguardarPrimeiroEstado());
-            assertTrue(jogador2.aguardarPrimeiroEstado());
+        EstadoJogoResponse estado1 =
+                observador1.aguardarEstado(
+                        estado -> !estado.getPartidaPausada()
+                                && estado.getJogadoresCount() == 2
+                                && estado.getJogadoresList()
+                                .stream()
+                                .allMatch(JogadorMensagem::getConectado),
+                        10
+                );
 
-            aguardarPresenca(true, true);
+        EstadoJogoResponse estado2 =
+                observador2.aguardarEstado(
+                        estado -> !estado.getPartidaPausada()
+                                && estado.getJogadoresCount() == 2
+                                && estado.getJogadoresList()
+                                .stream()
+                                .allMatch(JogadorMensagem::getConectado),
+                        10
+                );
 
-            assertNull(jogador1.erro);
-            assertNull(jogador2.erro);
+        assertEquals(
+                estado1.getNumeroRodada(),
+                estado2.getNumeroRodada()
+        );
 
-            assertNotNull(jogador1.ultimoEstado);
-            assertNotNull(jogador2.ultimoEstado);
+        assertEquals(
+                estado1.getJogadorDaVez(),
+                estado2.getJogadorDaVez()
+        );
 
-            System.out.println(
-                    "[ONLINE] Streaming funcionando."
-            );
+        assertEquals(
+                estado1.getPecasMesaList(),
+                estado2.getPecasMesaList()
+        );
 
-        } finally {
+        assertEquals(7, estado1.getMinhaMaoCount());
+        assertEquals(7, estado2.getMinhaMaoCount());
 
-            jogador1.cancelar();
-            jogador2.cancelar();
-        }
+        System.out.println(
+                "[ONLINE] Streaming funcionando."
+        );
+
+        System.out.println(
+                "[ONLINE] Ambos os jogadores sincronizados."
+        );
     }
 
     // ==========================================
@@ -205,61 +369,161 @@ class DesceUmaOnlineTest {
 
         prepararPartida();
 
-        ObservadorEstado jogador1 =
-                new ObservadorEstado();
+        EstadoJogoResponse antes1 =
+                consultarEstado(cliente1, token1);
 
-        ObservadorEstado jogador2 =
-                new ObservadorEstado();
+        EstadoJogoResponse antes2 =
+                consultarEstado(cliente2, token2);
 
-        ObservadorEstado reconexao =
-                new ObservadorEstado();
+        // Interrompe o heartbeat e o streaming
+        // do primeiro jogador.
 
-        try {
+        heartbeatJogador1 = false;
 
-            jogador1.iniciar(
-                    async1,
-                    criarRequest(token1)
-            );
+        observador1.cancelar();
 
-            jogador2.iniciar(
-                    async2,
-                    criarRequest(token2)
-            );
+        EstadoJogoResponse pausado =
+                aguardarPresenca(false, true);
 
-            assertTrue(jogador1.aguardarPrimeiroEstado());
-            assertTrue(jogador2.aguardarPrimeiroEstado());
+        assertTrue(pausado.getPartidaPausada());
 
-            aguardarPresenca(true, true);
+        assertFalse(pausado.getCompeticaoEncerrada());
 
-            jogador1.cancelar();
+        assertEquals(
+                1,
+                pausado.getJogadoresDesconectadosCount()
+        );
 
-            aguardarPresenca(false, true);
+        assertTrue(
+                pausado.getJogadoresDesconectadosList()
+                        .contains("Vitor")
+        );
 
-            System.out.println(
-                    "[ONLINE] Jogador desconectado."
-            );
+        assertTrue(
+                pausado.getTempoReconexaoRestanteSegundos() > 0
+        );
 
-            reconexao.iniciar(
-                    async1,
-                    criarRequest(token1)
-            );
+        assertTrue(
+                pausado.getTempoReconexaoRestanteSegundos()
+                        <= ConfiguracaoServidor.TEMPO_RECONEXAO_SEGUNDOS
+        );
 
-            assertTrue(reconexao.aguardarPrimeiroEstado());
+        System.out.println(
+                "[ONLINE] Jogador desconectado."
+        );
 
-            aguardarPresenca(true, true);
+        System.out.println(
+                "[ONLINE] Competição pausada."
+        );
 
-            assertNull(reconexao.erro);
+        // Confirma que o segundo jogador recebeu
+        // a pausa através do streaming.
 
-            System.out.println(
-                    "[ONLINE] Jogador reconectado."
-            );
+        observador2.aguardarEstado(
+                estado -> estado.getPartidaPausada()
+                        && estado.getJogadoresDesconectadosList()
+                        .contains("Vitor"),
+                10
+        );
 
-        } finally {
+        // Verifica o bloqueio das ações durante a pausa.
 
-            jogador1.cancelar();
-            jogador2.cancelar();
-            reconexao.cancelar();
-        }
+        StatusRuntimeException erro = assertThrows(
+                StatusRuntimeException.class,
+                () -> cliente2
+                        .withDeadlineAfter(
+                                10, TimeUnit.SECONDS
+                        )
+                        .passarVez(
+                                AcaoSimplesRequest.newBuilder()
+                                        .setCodigoSala(codigoSala)
+                                        .setTokenJogador(token2)
+                                        .build()
+                        )
+        );
+
+        assertEquals(
+                Status.Code.FAILED_PRECONDITION,
+                erro.getStatus().getCode()
+        );
+
+        System.out.println(
+                "[ONLINE] Ações bloqueadas durante a pausa."
+        );
+
+        Thread.sleep(1500);
+
+        // Reconecta com o mesmo token e código de sala.
+
+        enviarHeartbeat(cliente1, token1);
+
+        heartbeatJogador1 = true;
+
+        observador1 = new ObservadorEstado();
+
+        observador1.iniciar(
+                async1,
+                criarRequest(token1)
+        );
+
+        assertTrue(
+                observador1.aguardarPrimeiroEstado()
+        );
+
+        EstadoJogoResponse retomado =
+                aguardarPresenca(true, true);
+
+        assertFalse(retomado.getPartidaPausada());
+
+        assertFalse(retomado.getCompeticaoEncerrada());
+
+        assertEquals(
+                0,
+                retomado.getJogadoresDesconectadosCount()
+        );
+
+        assertEquals(
+                0L,
+                retomado.getTempoReconexaoRestanteSegundos()
+        );
+
+        EstadoJogoResponse depois1 =
+                observador1.aguardarEstado(
+                        estado -> !estado.getPartidaPausada()
+                                && estado.getJogadoresCount() == 2
+                                && estado.getJogadoresList()
+                                .stream()
+                                .allMatch(JogadorMensagem::getConectado),
+                        10
+                );
+
+        EstadoJogoResponse depois2 =
+                consultarEstado(cliente2, token2);
+
+        verificarEstadoPreservado(
+                antes1,
+                depois1
+        );
+
+        verificarEstadoPreservado(
+                antes2,
+                depois2
+        );
+
+        assertNull(observador1.erro);
+        assertNull(observador2.erro);
+
+        System.out.println(
+                "[ONLINE] Jogador reconectado."
+        );
+
+        System.out.println(
+                "[ONLINE] Competição retomada."
+        );
+
+        System.out.println(
+                "[ONLINE] Estado dos jogadores preservado."
+        );
     }
 
     // ==========================================
@@ -273,15 +537,21 @@ class DesceUmaOnlineTest {
         prepararPartida();
 
         ExecutorService executor =
-                Executors.newFixedThreadPool(20);
+                Executors.newFixedThreadPool(5);
 
-        CountDownLatch inicio = new CountDownLatch(1);
+        CountDownLatch inicio =
+                new CountDownLatch(1);
 
         int permitidas = 0;
         int bloqueadas = 0;
 
-        java.util.List<Future<Boolean>> resultados =
-                new java.util.ArrayList<>();
+        List<Future<Boolean>> resultados =
+                new ArrayList<>();
+
+        // Aguarda a janela das requisições
+        // utilizadas durante a configuração.
+
+        Thread.sleep(1100);
 
         try {
 
@@ -299,14 +569,30 @@ class DesceUmaOnlineTest {
 
                     } catch (StatusRuntimeException e) {
 
-                        System.err.println("[ONLINE] Codigo: " + e.getStatus().getCode());
+                        System.err.println(
+                                "[ONLINE] Código: "
+                                        + e.getStatus().getCode()
+                        );
 
-                        System.err.println("[ONLINE] Descricao: " + e.getStatus().getDescription());
+                        System.err.println(
+                                "[ONLINE] Descrição: "
+                                        + e.getStatus().getDescription()
+                        );
 
                         if (e.getCause() != null) {
-                            System.err.println("[ONLINE] Causa: " + e.getCause());
+
+                            System.err.println(
+                                    "[ONLINE] Causa: "
+                                            + e.getCause()
+                            );
                         }
-                        assertEquals(Status.Code.RESOURCE_EXHAUSTED, e.getStatus().getCode(), e.getStatus().getDescription());
+
+                        assertEquals(
+                                Status.Code.RESOURCE_EXHAUSTED,
+                                e.getStatus().getCode(),
+                                e.getStatus().getDescription()
+                        );
+
                         return false;
                     }
                 }));
@@ -326,10 +612,16 @@ class DesceUmaOnlineTest {
                 }
             }
 
+            assertEquals(
+                    60,
+                    permitidas + bloqueadas
+            );
+
             assertTrue(permitidas > 0);
+
             assertTrue(
                     bloqueadas > 0,
-                    "Nenhuma requisicao foi bloqueada."
+                    "Nenhuma requisição foi bloqueada."
             );
 
             System.out.println(
@@ -346,12 +638,27 @@ class DesceUmaOnlineTest {
                     consultarEstado(cliente2, token2)
             );
 
+            System.out.println(
+                    "[ONLINE] Segundo jogador não foi afetado."
+            );
+
             // Aguarda a recuperação da cota.
 
             Thread.sleep(1100);
 
             assertDoesNotThrow(() ->
                     consultarEstado(cliente1, token1)
+            );
+
+            // Garante a recuperação do heartbeat
+            // caso tenha sido limitado durante a carga.
+
+            enviarHeartbeat(cliente1, token1);
+
+            aguardarPresenca(true, true);
+
+            System.out.println(
+                    "[ONLINE] Cota de requisições recuperada."
             );
 
             System.out.println(
@@ -361,6 +668,10 @@ class DesceUmaOnlineTest {
         } finally {
 
             executor.shutdownNow();
+
+            executor.awaitTermination(
+                    5, TimeUnit.SECONDS
+            );
         }
     }
 
@@ -374,8 +685,8 @@ class DesceUmaOnlineTest {
 
         prepararPartida();
 
-        ObservadorEstado primeiro =
-                new ObservadorEstado();
+        // O primeiro stream já está aberto
+        // desde a configuração da partida.
 
         ObservadorEstado segundo =
                 new ObservadorEstado();
@@ -383,30 +694,39 @@ class DesceUmaOnlineTest {
         ObservadorEstado terceiro =
                 new ObservadorEstado();
 
-        ObservadorEstado outroJogador =
-                new ObservadorEstado();
-
         try {
 
-            primeiro.iniciar(
-                    async1,
-                    criarRequest(token1)
+            assertTrue(
+                    observador1.aguardarPrimeiroEstado()
             );
+
+            // Abre o segundo stream do primeiro jogador.
 
             segundo.iniciar(
                     async1,
                     criarRequest(token1)
             );
 
-            assertTrue(primeiro.aguardarPrimeiroEstado());
-            assertTrue(segundo.aguardarPrimeiroEstado());
+            assertTrue(
+                    segundo.aguardarPrimeiroEstado()
+            );
+
+            assertNull(segundo.erro);
+
+            System.out.println(
+                    "[ONLINE] Segundo stream permitido."
+            );
+
+            // Tenta abrir o terceiro stream.
 
             terceiro.iniciar(
                     async1,
                     criarRequest(token1)
             );
 
-            assertTrue(terceiro.aguardarEncerramento());
+            assertTrue(
+                    terceiro.aguardarEncerramento()
+            );
 
             assertNotNull(terceiro.erro);
 
@@ -417,36 +737,63 @@ class DesceUmaOnlineTest {
                     ).getCode()
             );
 
-            assertNull(primeiro.erro);
+            assertNull(terceiro.ultimoEstado);
+
+            assertNull(observador1.erro);
             assertNull(segundo.erro);
-
-            // O outro jogador ainda pode abrir seu stream.
-
-            outroJogador.iniciar(
-                    async2,
-                    criarRequest(token2)
-            );
-
-            assertTrue(
-                    outroJogador.aguardarPrimeiroEstado()
-            );
-
-            assertNull(outroJogador.erro);
 
             System.out.println(
                     "[ONLINE] Terceiro stream bloqueado."
             );
 
-            System.out.println(
-                    "[ONLINE] Outro jogador nao foi afetado."
+            // O segundo jogador já possui
+            // seu próprio stream ativo.
+
+            assertTrue(
+                    observador2.aguardarPrimeiroEstado()
             );
+
+            assertNull(observador2.erro);
+
+            // Verifica se o segundo jogador também
+            // consegue abrir seu segundo stream.
+
+            ObservadorEstado outroJogador =
+                    new ObservadorEstado();
+
+            try {
+
+                outroJogador.iniciar(
+                        async2,
+                        criarRequest(token2)
+                );
+
+                assertTrue(
+                        outroJogador.aguardarPrimeiroEstado()
+                );
+
+                assertNull(outroJogador.erro);
+
+                System.out.println(
+                        "[ONLINE] Outro jogador não foi afetado."
+                );
+
+            } finally {
+
+                outroJogador.cancelar();
+            }
+
+            EstadoJogoResponse estado =
+                    aguardarPresenca(true, true);
+
+            assertFalse(estado.getPartidaPausada());
+
+            assertFalse(estado.getCompeticaoEncerrada());
 
         } finally {
 
-            primeiro.cancelar();
             segundo.cancelar();
             terceiro.cancelar();
-            outroJogador.cancelar();
         }
     }
 
@@ -473,6 +820,7 @@ class DesceUmaOnlineTest {
                 );
 
         codigoSala = resposta.getCodigoSala();
+
         token1 = resposta.getTokenJogador();
     }
 
@@ -490,10 +838,123 @@ class DesceUmaOnlineTest {
         token2 = resposta.getTokenJogador();
     }
 
-    private void prepararPartida() {
+    // ==========================================
+    // HEARTBEAT
+    // ==========================================
+
+    private void enviarHeartbeat(
+            DesceUmaServiceGrpc.DesceUmaServiceBlockingStub cliente,
+            String token) {
+
+        HeartbeatResponse resposta = cliente
+                .withDeadlineAfter(3, TimeUnit.SECONDS)
+                .heartbeat(
+                        AcaoSimplesRequest.newBuilder()
+                                .setCodigoSala(codigoSala)
+                                .setTokenJogador(token)
+                                .build()
+                );
+
+        assertTrue(resposta.getRecebido());
+    }
+
+    private void enviarHeartbeatPeriodico(
+            DesceUmaServiceGrpc.DesceUmaServiceBlockingStub cliente,
+            String token) {
+
+        try {
+
+            enviarHeartbeat(cliente, token);
+
+        } catch (StatusRuntimeException erro) {
+
+            // Durante o teste de rate limiting,
+            // um heartbeat também pode ser limitado.
+
+            if (erro.getStatus().getCode()
+                    == Status.Code.RESOURCE_EXHAUSTED) {
+
+                return;
+            }
+
+            erroHeartbeat.compareAndSet(null, erro);
+
+        } catch (RuntimeException | AssertionError erro) {
+
+            erroHeartbeat.compareAndSet(null, erro);
+        }
+    }
+
+    private void iniciarHeartbeats() {
+
+        enviarHeartbeat(cliente1, token1);
+        enviarHeartbeat(cliente2, token2);
+
+        executorHeartbeat =
+                Executors.newScheduledThreadPool(2);
+
+        int intervalo =
+                ConfiguracaoServidor.INTERVALO_HEARTBEAT_SEGUNDOS;
+
+        executorHeartbeat.scheduleAtFixedRate(
+                () -> {
+
+                    if (heartbeatJogador1) {
+
+                        enviarHeartbeatPeriodico(
+                                cliente1,
+                                token1
+                        );
+                    }
+                },
+                intervalo,
+                intervalo,
+                TimeUnit.SECONDS
+        );
+
+        executorHeartbeat.scheduleAtFixedRate(
+                () -> {
+
+                    if (heartbeatJogador2) {
+
+                        enviarHeartbeatPeriodico(
+                                cliente2,
+                                token2
+                        );
+                    }
+                },
+                intervalo,
+                intervalo,
+                TimeUnit.SECONDS
+        );
+    }
+
+    // ==========================================
+    // PREPARAÇÃO DA PARTIDA
+    // ==========================================
+
+    private void prepararPartida()
+            throws InterruptedException {
 
         criarSala();
         entrarNaSala();
+
+        iniciarHeartbeats();
+
+        observador1 = new ObservadorEstado();
+        observador2 = new ObservadorEstado();
+
+        observador1.iniciar(
+                async1,
+                criarRequest(token1)
+        );
+
+        observador2.iniciar(
+                async2,
+                criarRequest(token2)
+        );
+
+        aguardarInicioDisponivel();
 
         IniciarPartidaResponse resposta = cliente1
                 .withDeadlineAfter(10, TimeUnit.SECONDS)
@@ -505,7 +966,77 @@ class DesceUmaOnlineTest {
                 );
 
         assertTrue(resposta.getIniciada());
+
+        assertTrue(
+                observador1.aguardarPrimeiroEstado(),
+                "Primeiro jogador não recebeu o estado inicial."
+        );
+
+        assertTrue(
+                observador2.aguardarPrimeiroEstado(),
+                "Segundo jogador não recebeu o estado inicial."
+        );
+
+        aguardarPresenca(true, true);
+
+        System.out.println(
+                "[ONLINE] Sala preparada: " + codigoSala
+        );
+
+        System.out.println(
+                "[ONLINE] Ambos os jogadores conectados."
+        );
     }
+
+    private void aguardarInicioDisponivel()
+            throws InterruptedException {
+
+        long prazo = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(15);
+
+        while (System.nanoTime() - prazo < 0) {
+
+            ConsultarSalaResponse resposta = cliente1
+                    .withDeadlineAfter(5, TimeUnit.SECONDS)
+                    .consultarSala(
+                            ConsultarSalaRequest.newBuilder()
+                                    .setCodigoSala(codigoSala)
+                                    .setTokenJogador(token1)
+                                    .build()
+                    );
+
+            if (resposta.getPodeIniciar()) {
+                return;
+            }
+
+            if (observador1.erro != null) {
+
+                fail(
+                        "Falha no stream do primeiro jogador.",
+                        observador1.erro
+                );
+            }
+
+            if (observador2.erro != null) {
+
+                fail(
+                        "Falha no stream do segundo jogador.",
+                        observador2.erro
+                );
+            }
+
+            Thread.sleep(500);
+        }
+
+        fail(
+                "Os jogadores não ficaram disponíveis "
+                        + "para iniciar a partida."
+        );
+    }
+
+    // ==========================================
+    // CONSULTA DE ESTADO
+    // ==========================================
 
     private EstadoJogoRequest criarRequest(String token) {
 
@@ -517,8 +1048,7 @@ class DesceUmaOnlineTest {
 
     private EstadoJogoResponse consultarEstado(
             DesceUmaServiceGrpc.DesceUmaServiceBlockingStub cliente,
-            String token
-    ) {
+            String token) {
 
         return cliente
                 .withDeadlineAfter(10, TimeUnit.SECONDS)
@@ -527,40 +1057,148 @@ class DesceUmaOnlineTest {
                 );
     }
 
-    private void aguardarPresenca(
+    private EstadoJogoResponse aguardarPresenca(
             boolean esperado1,
-            boolean esperado2
-    ) throws InterruptedException {
+            boolean esperado2)
+            throws InterruptedException {
 
-        long inicio = System.nanoTime();
+        long prazo = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(15);
 
-        long limite = TimeUnit.SECONDS.toNanos(15);
+        EstadoJogoResponse ultimoEstado = null;
 
-        while (System.nanoTime() - inicio < limite) {
+        while (System.nanoTime() - prazo < 0) {
 
-            EstadoJogoResponse estado =
+            ultimoEstado =
                     consultarEstado(cliente2, token2);
 
-            boolean conectado1 = estado.getJogadoresList()
-                    .stream()
-                    .filter(j -> j.getNome().equals("Vitor"))
-                    .anyMatch(JogadorMensagem::getConectado);
+            boolean conectado1 =
+                    ultimoEstado.getJogadoresList()
+                            .stream()
+                            .filter(j ->
+                                    j.getNome().equals("Vitor"))
+                            .anyMatch(
+                                    JogadorMensagem::getConectado
+                            );
 
-            boolean conectado2 = estado.getJogadoresList()
-                    .stream()
-                    .filter(j -> j.getNome().equals("Yago"))
-                    .anyMatch(JogadorMensagem::getConectado);
+            boolean conectado2 =
+                    ultimoEstado.getJogadoresList()
+                            .stream()
+                            .filter(j ->
+                                    j.getNome().equals("Yago"))
+                            .anyMatch(
+                                    JogadorMensagem::getConectado
+                            );
+
+            boolean deveEstarPausada =
+                    !esperado1 || !esperado2;
 
             if (conectado1 == esperado1
-                    && conectado2 == esperado2) {
+                    && conectado2 == esperado2
+                    && ultimoEstado.getPartidaPausada()
+                    == deveEstarPausada
+                    && !ultimoEstado.getCompeticaoEncerrada()) {
 
-                return;
+                return ultimoEstado;
             }
 
-            Thread.sleep(250);
+            Thread.sleep(500);
         }
 
-        fail("O estado de conexao esperado nao foi recebido.");
+        fail(
+                "O estado de conexão esperado não foi recebido."
+                        + "\nÚltimo estado: " + ultimoEstado
+        );
+
+        return null;
+    }
+
+    // ==========================================
+    // PRESERVAÇÃO DO ESTADO
+    // ==========================================
+
+    private void verificarEstadoPreservado(
+            EstadoJogoResponse antes,
+            EstadoJogoResponse depois) {
+
+        assertEquals(
+                antes.getNumeroRodada(),
+                depois.getNumeroRodada()
+        );
+
+        assertEquals(
+                antes.getFase(),
+                depois.getFase()
+        );
+
+        assertEquals(
+                antes.getMinhaMaoList(),
+                depois.getMinhaMaoList()
+        );
+
+        assertEquals(
+                antes.getPecasMesaList(),
+                depois.getPecasMesaList()
+        );
+
+        assertEquals(
+                antes.getPecasBaralho(),
+                depois.getPecasBaralho()
+        );
+
+        assertEquals(
+                antes.getJogadorDaVez(),
+                depois.getJogadorDaVez()
+        );
+
+        assertEquals(
+                antes.getMeuPetisco(),
+                depois.getMeuPetisco()
+        );
+
+        assertEquals(
+                antes.getJogadoresCount(),
+                depois.getJogadoresCount()
+        );
+
+        for (JogadorMensagem jogadorAntes :
+                antes.getJogadoresList()) {
+
+            JogadorMensagem jogadorDepois =
+                    depois.getJogadoresList()
+                            .stream()
+                            .filter(j ->
+                                    j.getNome().equals(
+                                            jogadorAntes.getNome()
+                                    ))
+                            .findFirst()
+                            .orElseThrow();
+
+            assertEquals(
+                    jogadorAntes.getPontuacao(),
+                    jogadorDepois.getPontuacao()
+            );
+
+            assertEquals(
+                    jogadorAntes.getVitorias(),
+                    jogadorDepois.getVitorias()
+            );
+
+            assertEquals(
+                    jogadorAntes.getGatos(),
+                    jogadorDepois.getGatos()
+            );
+
+            assertEquals(
+                    jogadorAntes.getPontosPetiscos(),
+                    jogadorDepois.getPontosPetiscos()
+            );
+
+            assertEquals(
+                    jogadorAntes.getQuantidadePecas(),
+                    jogadorDepois.getQuantidadePecas()
+            );
+        }
     }
 
     // ==========================================
@@ -584,8 +1222,7 @@ class DesceUmaOnlineTest {
 
         void iniciar(
                 DesceUmaServiceGrpc.DesceUmaServiceStub stub,
-                EstadoJogoRequest request
-        ) {
+                EstadoJogoRequest request) {
 
             contexto = Context.current()
                     .withCancellation();
@@ -617,6 +1254,42 @@ class DesceUmaOnlineTest {
             return encerramento.await(
                     15, TimeUnit.SECONDS
             );
+        }
+
+        EstadoJogoResponse aguardarEstado(
+                Predicate<EstadoJogoResponse> condicao,
+                int segundos)
+                throws InterruptedException {
+
+            long prazo = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(segundos);
+
+            while (System.nanoTime() - prazo < 0) {
+
+                if (erro != null) {
+
+                    fail(
+                            "Erro no streaming.",
+                            erro
+                    );
+                }
+
+                EstadoJogoResponse estado = ultimoEstado;
+
+                if (estado != null
+                        && condicao.test(estado)) {
+
+                    return estado;
+                }
+
+                Thread.sleep(100);
+            }
+
+            fail(
+                    "Estado esperado não recebido pelo streaming."
+            );
+
+            return null;
         }
 
         @Override

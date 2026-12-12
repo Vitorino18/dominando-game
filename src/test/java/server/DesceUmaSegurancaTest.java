@@ -3,6 +3,7 @@ package server;
 import br.com.dominando.grpc.*;
 import br.com.dominando.server.*;
 
+import br.com.dominando.service.SalaService;
 import io.grpc.*;
 import io.grpc.stub.StreamObserver;
 
@@ -13,6 +14,7 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -34,6 +36,21 @@ class DesceUmaSegurancaTest {
     private String codigoSala;
     private String token1;
     private String token2;
+
+    private ObservadorEstado observadorPrincipal1;
+    private ObservadorEstado observadorPrincipal2;
+
+    private ScheduledExecutorService executorHeartbeat;
+
+    private volatile boolean heartbeatJogador1 = true;
+    private volatile boolean heartbeatJogador2 = true;
+
+    private final AtomicReference<Throwable> erroHeartbeat =
+            new AtomicReference<>();
+
+    // ==========================================
+    // CONFIGURAÇÃO
+    // ==========================================
 
     @BeforeEach
     void configurar() throws Exception {
@@ -68,17 +85,67 @@ class DesceUmaSegurancaTest {
     @AfterEach
     void finalizar() throws Exception {
 
-        salaService.encerrar();
+        heartbeatJogador1 = false;
+        heartbeatJogador2 = false;
 
-        canal1.shutdownNow();
-        canal2.shutdownNow();
+        if (executorHeartbeat != null) {
 
-        servidor.shutdownNow();
+            executorHeartbeat.shutdown();
 
-        canal1.awaitTermination(5, TimeUnit.SECONDS);
-        canal2.awaitTermination(5, TimeUnit.SECONDS);
+            if (!executorHeartbeat.awaitTermination(
+                    5, TimeUnit.SECONDS)) {
 
-        servidor.awaitTermination(5, TimeUnit.SECONDS);
+                executorHeartbeat.shutdownNow();
+
+                executorHeartbeat.awaitTermination(
+                        5, TimeUnit.SECONDS
+                );
+            }
+        }
+
+        if (observadorPrincipal1 != null) {
+            observadorPrincipal1.cancelar();
+        }
+
+        if (observadorPrincipal2 != null) {
+            observadorPrincipal2.cancelar();
+        }
+
+        if (salaService != null) {
+            salaService.encerrar();
+        }
+
+        if (canal1 != null) {
+
+            canal1.shutdownNow();
+
+            canal1.awaitTermination(
+                    5, TimeUnit.SECONDS
+            );
+        }
+
+        if (canal2 != null) {
+
+            canal2.shutdownNow();
+
+            canal2.awaitTermination(
+                    5, TimeUnit.SECONDS
+            );
+        }
+
+        if (servidor != null) {
+
+            servidor.shutdownNow();
+
+            servidor.awaitTermination(
+                    5, TimeUnit.SECONDS
+            );
+        }
+
+        assertNull(
+                erroHeartbeat.get(),
+                "Erro inesperado durante o heartbeat."
+        );
     }
 
     // ==========================================
@@ -184,6 +251,8 @@ class DesceUmaSegurancaTest {
                 resposta.getCodigoSala()
         );
 
+        assertNotNull(sala);
+
         alterarTempo(
                 sala,
                 "ultimaAtividade",
@@ -200,7 +269,10 @@ class DesceUmaSegurancaTest {
                         .INTERVALO_LIMPEZA_SEGUNDOS + 10
         );
 
-        assertEquals(0, salaService.quantidadeSalas());
+        assertEquals(
+                0,
+                salaService.quantidadeSalas()
+        );
     }
 
     // ==========================================
@@ -262,42 +334,110 @@ class DesceUmaSegurancaTest {
     // ==========================================
 
     @Test
-    void deveRemoverPartidaComAmbosDesconectados()
+    void deveEncerrarPartidaComAmbosDesconectados()
             throws Exception {
 
         prepararPartida();
 
         Sala sala = salaService.buscarSala(codigoSala);
 
-        ObservadorEstado observador1 =
-                new ObservadorEstado();
+        assertNotNull(sala);
 
-        ObservadorEstado observador2 =
-                new ObservadorEstado();
+        heartbeatJogador1 = false;
+        heartbeatJogador2 = false;
 
-        observador1.iniciar(async1, criarRequest(token1));
-        observador2.iniciar(async2, criarRequest(token2));
-
-        aguardarCondicao(
-                () -> jogadorConectado("Vitor")
-                        && jogadorConectado("Yago"),
-                5
-        );
-
-        observador1.cancelar();
-        observador2.cancelar();
+        observadorPrincipal1.cancelar();
+        observadorPrincipal2.cancelar();
 
         aguardarCondicao(
                 () -> !jogadorConectado("Vitor")
-                        && !jogadorConectado("Yago"),
+                        && !jogadorConectado("Yago")
+                        && consultarEstado().getPartidaPausada(),
                 5
         );
 
+        EstadoJogoResponse estadoPausado =
+                consultarEstado();
+
+        assertTrue(
+                estadoPausado.getPartidaPausada()
+        );
+
+        assertEquals(
+                2,
+                estadoPausado.getJogadoresDesconectadosCount()
+        );
+
+        assertFalse(
+                estadoPausado.getCompeticaoEncerrada()
+        );
+
+        assertTrue(
+                estadoPausado
+                        .getTempoReconexaoRestanteSegundos() > 0
+        );
+
+        executarLimpeza();
+
+        assertSame(
+                sala,
+                salaService.buscarSala(codigoSala)
+        );
+
+        // Aguarda o prazo real de reconexão.
+
+        aguardarCondicao(
+                () -> consultarEstado()
+                        .getCompeticaoEncerrada(),
+
+                ConfiguracaoServidor
+                        .TEMPO_RECONEXAO_SEGUNDOS + 5
+        );
+
+        EstadoJogoResponse estadoFinal =
+                consultarEstado();
+
+        assertEquals(
+                FasePartidaMensagem.ENCERRADA,
+                estadoFinal.getFase()
+        );
+
+        assertEquals(
+                MotivoEncerramentoMensagem.DESCONEXAO,
+                estadoFinal.getMotivoEncerramento()
+        );
+
+        assertFalse(
+                estadoFinal.getPartidaPausada()
+        );
+
+        assertTrue(
+                estadoFinal.getCampeao().isEmpty()
+        );
+
+        assertEquals(
+                0,
+                estadoFinal.getTempoReconexaoRestanteSegundos()
+        );
+
+        // A sala deve permanecer disponível
+        // após o encerramento por desconexão.
+
+        executarLimpeza();
+
+        assertSame(
+                sala,
+                salaService.buscarSala(codigoSala)
+        );
+
+        // Simula a expiração do período de retenção.
+
         alterarTempo(
                 sala,
-                "desconectadosDesde",
+                "competicaoEncerradaDesde",
+
                 ConfiguracaoServidor
-                        .TEMPO_DESCONECTADOS_MINUTOS + 1
+                        .TEMPO_SALA_ENCERRADA_DESCONEXAO_MINUTOS + 1
         );
 
         executarLimpeza();
@@ -319,41 +459,37 @@ class DesceUmaSegurancaTest {
 
         Sala sala = salaService.buscarSala(codigoSala);
 
-        ObservadorEstado observador1 =
-                new ObservadorEstado();
+        assertNotNull(sala);
 
-        ObservadorEstado observador2 =
-                new ObservadorEstado();
+        EstadoJogoResponse estadoInicial =
+                consultarEstado();
 
-        observador1.iniciar(async1, criarRequest(token1));
-        observador2.iniciar(async2, criarRequest(token2));
+        heartbeatJogador1 = false;
+        heartbeatJogador2 = false;
 
-        aguardarCondicao(
-                () -> jogadorConectado("Vitor")
-                        && jogadorConectado("Yago"),
-                5
-        );
-
-        observador1.cancelar();
-        observador2.cancelar();
+        observadorPrincipal1.cancelar();
+        observadorPrincipal2.cancelar();
 
         aguardarCondicao(
                 () -> !jogadorConectado("Vitor")
-                        && !jogadorConectado("Yago"),
+                        && !jogadorConectado("Yago")
+                        && consultarEstado().getPartidaPausada(),
                 5
         );
 
-        alterarTempo(
-                sala,
-                "desconectadosDesde",
-                ConfiguracaoServidor
-                        .TEMPO_DESCONECTADOS_MINUTOS - 1
+        assertTrue(
+                consultarEstado().getPartidaPausada()
         );
 
-        ObservadorEstado reconexao =
-                new ObservadorEstado();
+        // Primeiro jogador retorna.
 
-        reconexao.iniciar(
+        enviarHeartbeat(cliente1, token1);
+
+        heartbeatJogador1 = true;
+
+        observadorPrincipal1 = new ObservadorEstado();
+
+        observadorPrincipal1.iniciar(
                 async1,
                 criarRequest(token1)
         );
@@ -363,8 +499,15 @@ class DesceUmaSegurancaTest {
                 5
         );
 
-        assertNull(
-                lerAtributo(sala, "desconectadosDesde")
+        // A partida continua pausada,
+        // pois Yago ainda está desconectado.
+
+        assertTrue(
+                consultarEstado().getPartidaPausada()
+        );
+
+        assertFalse(
+                jogadorConectado("Yago")
         );
 
         executarLimpeza();
@@ -374,7 +517,83 @@ class DesceUmaSegurancaTest {
                 salaService.buscarSala(codigoSala)
         );
 
-        reconexao.cancelar();
+        // Segundo jogador retorna.
+
+        enviarHeartbeat(cliente2, token2);
+
+        heartbeatJogador2 = true;
+
+        observadorPrincipal2 = new ObservadorEstado();
+
+        observadorPrincipal2.iniciar(
+                async2,
+                criarRequest(token2)
+        );
+
+        aguardarCondicao(
+                () -> jogadorConectado("Vitor")
+                        && jogadorConectado("Yago")
+                        && !consultarEstado().getPartidaPausada(),
+                5
+        );
+
+        EstadoJogoResponse estadoFinal =
+                consultarEstado();
+
+        assertFalse(
+                estadoFinal.getPartidaPausada()
+        );
+
+        assertFalse(
+                estadoFinal.getCompeticaoEncerrada()
+        );
+
+        assertEquals(
+                0,
+                estadoFinal.getJogadoresDesconectadosCount()
+        );
+
+        assertEquals(
+                0,
+                estadoFinal.getTempoReconexaoRestanteSegundos()
+        );
+
+        // Verifica se o estado da partida foi preservado.
+
+        assertEquals(
+                estadoInicial.getMinhaMaoList(),
+                estadoFinal.getMinhaMaoList()
+        );
+
+        assertEquals(
+                estadoInicial.getPecasMesaList(),
+                estadoFinal.getPecasMesaList()
+        );
+
+        assertEquals(
+                estadoInicial.getJogadorDaVez(),
+                estadoFinal.getJogadorDaVez()
+        );
+
+        assertEquals(
+                estadoInicial.getNumeroRodada(),
+                estadoFinal.getNumeroRodada()
+        );
+
+        assertEquals(
+                estadoInicial.getPecasBaralho(),
+                estadoFinal.getPecasBaralho()
+        );
+
+        assertEquals(
+                estadoInicial.getJogadoresList(),
+                estadoFinal.getJogadoresList()
+        );
+
+        assertSame(
+                sala,
+                salaService.buscarSala(codigoSala)
+        );
     }
 
     // ==========================================
@@ -389,14 +608,7 @@ class DesceUmaSegurancaTest {
 
         Sala sala = salaService.buscarSala(codigoSala);
 
-        ObservadorEstado observador1 =
-                new ObservadorEstado();
-
-        ObservadorEstado observador2 =
-                new ObservadorEstado();
-
-        observador1.iniciar(async1, criarRequest(token1));
-        observador2.iniciar(async2, criarRequest(token2));
+        assertNotNull(sala);
 
         aguardarCondicao(
                 () -> jogadorConectado("Vitor")
@@ -407,6 +619,7 @@ class DesceUmaSegurancaTest {
         alterarTempo(
                 sala,
                 "ultimaAtividade",
+
                 ConfiguracaoServidor
                         .TEMPO_INATIVIDADE_MINUTOS - 1
         );
@@ -418,10 +631,13 @@ class DesceUmaSegurancaTest {
                 salaService.buscarSala(codigoSala)
         );
 
-        assertFalse(sala.deveSerRemovida());
+        assertFalse(
+                sala.deveSerRemovida()
+        );
 
-        observador1.cancelar();
-        observador2.cancelar();
+        assertFalse(
+                consultarEstado().getPartidaPausada()
+        );
     }
 
     // ==========================================
@@ -434,47 +650,45 @@ class DesceUmaSegurancaTest {
 
         prepararPartida();
 
-        ObservadorEstado observador1 =
-                new ObservadorEstado();
-
-        ObservadorEstado observador2 =
-                new ObservadorEstado();
-
-        observador1.iniciar(async1, criarRequest(token1));
-        observador2.iniciar(async2, criarRequest(token2));
-
-        aguardarCondicao(
-                () -> jogadorConectado("Vitor")
-                        && jogadorConectado("Yago"),
-                5
+        assertTrue(
+                observadorPrincipal1.aguardarPrimeiroEstado()
         );
+
+        assertTrue(
+                observadorPrincipal2.aguardarPrimeiroEstado()
+        );
+
+        heartbeatJogador1 = false;
+        heartbeatJogador2 = false;
 
         assertTrue(
                 salaService.removerSala(codigoSala)
         );
 
         assertTrue(
-                observador1.aguardarEncerramento()
+                observadorPrincipal1.aguardarEncerramento()
         );
 
         assertTrue(
-                observador2.aguardarEncerramento()
+                observadorPrincipal2.aguardarEncerramento()
         );
 
-        assertNotNull(observador1.erro);
-        assertNotNull(observador2.erro);
+        assertNotNull(observadorPrincipal1.erro);
+        assertNotNull(observadorPrincipal2.erro);
 
         assertEquals(
                 Status.Code.NOT_FOUND,
+
                 Status.fromThrowable(
-                        observador1.erro
+                        observadorPrincipal1.erro
                 ).getCode()
         );
 
         assertEquals(
                 Status.Code.NOT_FOUND,
+
                 Status.fromThrowable(
-                        observador2.erro
+                        observadorPrincipal2.erro
                 ).getCode()
         );
 
@@ -523,7 +737,9 @@ class DesceUmaSegurancaTest {
 
         assertDoesNotThrow(() ->
                 cliente1
-                        .withDeadlineAfter(2, TimeUnit.SECONDS)
+                        .withDeadlineAfter(
+                                2, TimeUnit.SECONDS
+                        )
                         .consultarEstadoJogo(
                                 criarRequest(token1)
                         )
@@ -549,7 +765,9 @@ class DesceUmaSegurancaTest {
 
         assertDoesNotThrow(() ->
                 cliente2
-                        .withDeadlineAfter(2, TimeUnit.SECONDS)
+                        .withDeadlineAfter(
+                                2, TimeUnit.SECONDS
+                        )
                         .consultarEstadoJogo(
                                 criarRequest(token2)
                         )
@@ -566,28 +784,38 @@ class DesceUmaSegurancaTest {
 
         prepararPartida();
 
-        ObservadorEstado primeiro =
-                new ObservadorEstado();
-
         ObservadorEstado segundo =
                 new ObservadorEstado();
 
         try {
 
-            primeiro.iniciar(async1, criarRequest(token1));
-            segundo.iniciar(async1, criarRequest(token1));
+            segundo.iniciar(
+                    async1,
+                    criarRequest(token1)
+            );
 
-            assertTrue(primeiro.aguardarPrimeiroEstado());
-            assertTrue(segundo.aguardarPrimeiroEstado());
+            assertTrue(
+                    observadorPrincipal1.aguardarPrimeiroEstado()
+            );
 
-            assertEquals(2, quantidadeStreams(token1));
+            assertTrue(
+                    segundo.aguardarPrimeiroEstado()
+            );
 
-            assertNull(primeiro.erro);
+            assertEquals(
+                    2,
+                    quantidadeStreams(token1)
+            );
+
+            assertNull(observadorPrincipal1.erro);
             assertNull(segundo.erro);
+
+            assertFalse(
+                    consultarEstado().getPartidaPausada()
+            );
 
         } finally {
 
-            primeiro.cancelar();
             segundo.cancelar();
         }
     }
@@ -602,9 +830,6 @@ class DesceUmaSegurancaTest {
 
         prepararPartida();
 
-        ObservadorEstado primeiro =
-                new ObservadorEstado();
-
         ObservadorEstado segundo =
                 new ObservadorEstado();
 
@@ -613,33 +838,57 @@ class DesceUmaSegurancaTest {
 
         try {
 
-            primeiro.iniciar(async1, criarRequest(token1));
-            segundo.iniciar(async1, criarRequest(token1));
+            segundo.iniciar(
+                    async1,
+                    criarRequest(token1)
+            );
 
-            assertTrue(primeiro.aguardarPrimeiroEstado());
-            assertTrue(segundo.aguardarPrimeiroEstado());
+            assertTrue(
+                    observadorPrincipal1.aguardarPrimeiroEstado()
+            );
 
-            terceiro.iniciar(async1, criarRequest(token1));
+            assertTrue(
+                    segundo.aguardarPrimeiroEstado()
+            );
 
-            assertTrue(terceiro.aguardarEncerramento());
+            assertEquals(
+                    2,
+                    quantidadeStreams(token1)
+            );
+
+            terceiro.iniciar(
+                    async1,
+                    criarRequest(token1)
+            );
+
+            assertTrue(
+                    terceiro.aguardarEncerramento()
+            );
 
             assertNotNull(terceiro.erro);
 
             assertEquals(
                     Status.Code.RESOURCE_EXHAUSTED,
+
                     Status.fromThrowable(
                             terceiro.erro
                     ).getCode()
             );
 
-            assertEquals(2, quantidadeStreams(token1));
+            assertEquals(
+                    2,
+                    quantidadeStreams(token1)
+            );
 
-            assertNull(primeiro.erro);
+            assertNull(observadorPrincipal1.erro);
             assertNull(segundo.erro);
+
+            assertFalse(
+                    consultarEstado().getPartidaPausada()
+            );
 
         } finally {
 
-            primeiro.cancelar();
             segundo.cancelar();
             terceiro.cancelar();
         }
@@ -655,9 +904,6 @@ class DesceUmaSegurancaTest {
 
         prepararPartida();
 
-        ObservadorEstado primeiro =
-                new ObservadorEstado();
-
         ObservadorEstado segundo =
                 new ObservadorEstado();
 
@@ -666,19 +912,40 @@ class DesceUmaSegurancaTest {
 
         try {
 
-            primeiro.iniciar(async1, criarRequest(token1));
-            segundo.iniciar(async1, criarRequest(token1));
+            segundo.iniciar(
+                    async1,
+                    criarRequest(token1)
+            );
 
-            assertTrue(primeiro.aguardarPrimeiroEstado());
-            assertTrue(segundo.aguardarPrimeiroEstado());
+            assertTrue(
+                    observadorPrincipal1.aguardarPrimeiroEstado()
+            );
 
-            assertEquals(2, quantidadeStreams(token1));
+            assertTrue(
+                    segundo.aguardarPrimeiroEstado()
+            );
 
-            primeiro.cancelar();
+            assertEquals(
+                    2,
+                    quantidadeStreams(token1)
+            );
+
+            segundo.cancelar();
 
             aguardarCondicao(
                     () -> quantidadeStreams(token1) == 1,
                     5
+            );
+
+            // O primeiro stream continua ativo.
+            // Portanto, a partida não deve pausar.
+
+            assertFalse(
+                    consultarEstado().getPartidaPausada()
+            );
+
+            assertTrue(
+                    jogadorConectado("Vitor")
             );
 
             reconexao.iniciar(
@@ -686,22 +953,301 @@ class DesceUmaSegurancaTest {
                     criarRequest(token1)
             );
 
-            assertTrue(reconexao.aguardarPrimeiroEstado());
+            assertTrue(
+                    reconexao.aguardarPrimeiroEstado()
+            );
 
-            assertEquals(2, quantidadeStreams(token1));
+            assertEquals(
+                    2,
+                    quantidadeStreams(token1)
+            );
 
             assertNull(reconexao.erro);
 
+            assertFalse(
+                    consultarEstado().getPartidaPausada()
+            );
+
         } finally {
 
-            primeiro.cancelar();
             segundo.cancelar();
             reconexao.cancelar();
         }
     }
 
     // ==========================================
-    // MÉTODOS AUXILIARES
+    // TESTE 15 - HEARTBEAT EXPIRADO
+    // ==========================================
+
+    @Test
+    void deveDetectarHeartbeatExpiradoComStreamAberto()
+            throws Exception {
+
+        prepararPartida();
+
+        // Interrompe apenas o heartbeat.
+        // O stream permanece aberto inicialmente.
+
+        heartbeatJogador1 = false;
+
+        aguardarCondicao(
+                () -> !jogadorConectado("Vitor")
+                        && consultarEstado().getPartidaPausada(),
+
+                ConfiguracaoServidor
+                        .TEMPO_LIMITE_HEARTBEAT_SEGUNDOS + 5
+        );
+
+        EstadoJogoResponse estado =
+                consultarEstado();
+
+        assertTrue(
+                estado.getPartidaPausada()
+        );
+
+        assertTrue(
+                estado.getJogadoresDesconectadosList()
+                        .contains("Vitor")
+        );
+
+        assertFalse(
+                estado.getJogadoresDesconectadosList()
+                        .contains("Yago")
+        );
+
+        assertTrue(
+                jogadorConectado("Yago")
+        );
+
+        assertEquals(
+                0,
+                quantidadeStreams(token1)
+        );
+
+        assertEquals(
+                1,
+                quantidadeStreams(token2)
+        );
+
+        assertTrue(
+                observadorPrincipal1.aguardarEncerramento()
+        );
+
+        assertNotNull(
+                observadorPrincipal1.erro
+        );
+
+        assertEquals(
+                Status.Code.UNAVAILABLE,
+
+                Status.fromThrowable(
+                        observadorPrincipal1.erro
+                ).getCode()
+        );
+
+        assertNull(
+                observadorPrincipal2.erro
+        );
+
+        assertTrue(
+                estado.getTempoReconexaoRestanteSegundos() > 0
+        );
+    }
+
+    // ==========================================
+    // TESTE 16 - BLOQUEIO DE AÇÕES DURANTE PAUSA
+    // ==========================================
+
+    @Test
+    void deveBloquearAcoesDurantePartidaPausada()
+            throws Exception {
+
+        prepararPartida();
+
+        EstadoJogoResponse estadoInicial =
+                consultarEstado();
+
+        heartbeatJogador2 = false;
+
+        observadorPrincipal2.cancelar();
+
+        aguardarCondicao(
+                () -> consultarEstado().getPartidaPausada(),
+                5
+        );
+
+        AcaoSimplesRequest request =
+                AcaoSimplesRequest.newBuilder()
+                        .setCodigoSala(codigoSala)
+                        .setTokenJogador(token1)
+                        .build();
+
+        // Tenta passar a vez durante a pausa.
+
+        StatusRuntimeException erro = assertThrows(
+                StatusRuntimeException.class,
+
+                () -> cliente1.passarVez(request)
+        );
+
+        assertEquals(
+                Status.Code.FAILED_PRECONDITION,
+                erro.getStatus().getCode()
+        );
+
+        EstadoJogoResponse estadoFinal =
+                consultarEstado();
+
+        assertTrue(
+                estadoFinal.getPartidaPausada()
+        );
+
+        assertEquals(
+                estadoInicial.getMinhaMaoList(),
+                estadoFinal.getMinhaMaoList()
+        );
+
+        assertEquals(
+                estadoInicial.getPecasMesaList(),
+                estadoFinal.getPecasMesaList()
+        );
+
+        assertEquals(
+                estadoInicial.getJogadorDaVez(),
+                estadoFinal.getJogadorDaVez()
+        );
+
+        assertEquals(
+                estadoInicial.getPecasBaralho(),
+                estadoFinal.getPecasBaralho()
+        );
+
+        assertEquals(
+                estadoInicial.getNumeroRodada(),
+                estadoFinal.getNumeroRodada()
+        );
+    }
+
+    // ==========================================
+    // TESTE 17 - RECONEXÃO APÓS O PRAZO
+    // ==========================================
+
+    @Test
+    void naoDeveRetomarCompeticaoAposPrazoReconexao()
+            throws Exception {
+
+        prepararPartida();
+
+        heartbeatJogador2 = false;
+
+        observadorPrincipal2.cancelar();
+
+        aguardarCondicao(
+                () -> consultarEstado().getPartidaPausada(),
+                5
+        );
+
+        assertTrue(
+                consultarEstado()
+                        .getJogadoresDesconectadosList()
+                        .contains("Yago")
+        );
+
+        // Aguarda o prazo real de reconexão.
+
+        aguardarCondicao(
+                () -> consultarEstado()
+                        .getCompeticaoEncerrada(),
+
+                ConfiguracaoServidor
+                        .TEMPO_RECONEXAO_SEGUNDOS + 5
+        );
+
+        EstadoJogoResponse estadoEncerrado =
+                consultarEstado();
+
+        assertEquals(
+                MotivoEncerramentoMensagem.DESCONEXAO,
+                estadoEncerrado.getMotivoEncerramento()
+        );
+
+        assertFalse(
+                estadoEncerrado.getPartidaPausada()
+        );
+
+        // Yago retorna após o prazo.
+
+        enviarHeartbeat(cliente2, token2);
+
+        heartbeatJogador2 = true;
+
+        observadorPrincipal2 = new ObservadorEstado();
+
+        observadorPrincipal2.iniciar(
+                async2,
+                criarRequest(token2)
+        );
+
+        assertTrue(
+                observadorPrincipal2.aguardarPrimeiroEstado()
+        );
+
+        EstadoJogoResponse estadoFinal = cliente2
+                .withDeadlineAfter(
+                        2, TimeUnit.SECONDS
+                )
+                .consultarEstadoJogo(
+                        criarRequest(token2)
+                );
+
+        assertTrue(
+                estadoFinal.getCompeticaoEncerrada()
+        );
+
+        assertEquals(
+                FasePartidaMensagem.ENCERRADA,
+                estadoFinal.getFase()
+        );
+
+        assertEquals(
+                MotivoEncerramentoMensagem.DESCONEXAO,
+                estadoFinal.getMotivoEncerramento()
+        );
+
+        assertFalse(
+                estadoFinal.getPartidaPausada()
+        );
+
+        assertTrue(
+                estadoFinal.getCampeao().isEmpty()
+        );
+
+        assertEquals(
+                0,
+                estadoFinal.getTempoReconexaoRestanteSegundos()
+        );
+
+        // Ambos devem receber o encerramento.
+
+        EstadoJogoResponse estadoVitor =
+                consultarEstado();
+
+        assertTrue(
+                estadoVitor.getCompeticaoEncerrada()
+        );
+
+        assertEquals(
+                MotivoEncerramentoMensagem.DESCONEXAO,
+                estadoVitor.getMotivoEncerramento()
+        );
+
+        assertNotNull(
+                salaService.buscarSala(codigoSala)
+        );
+    }
+
+    // ==========================================
+    // AUXILIAR - PREPARAÇÃO DA PARTIDA
     // ==========================================
 
     private void prepararPartida() {
@@ -724,6 +1270,49 @@ class DesceUmaSegurancaTest {
 
         token2 = entrada.getTokenJogador();
 
+        // Registra os heartbeats iniciais.
+
+        enviarHeartbeat(cliente1, token1);
+        enviarHeartbeat(cliente2, token2);
+
+        // Abre os streams antes de iniciar a partida.
+
+        observadorPrincipal1 = new ObservadorEstado();
+        observadorPrincipal2 = new ObservadorEstado();
+
+        observadorPrincipal1.iniciar(
+                async1,
+                criarRequest(token1)
+        );
+
+        observadorPrincipal2.iniciar(
+                async2,
+                criarRequest(token2)
+        );
+
+        Sala sala = salaService.buscarSala(codigoSala);
+
+        assertNotNull(sala);
+
+        try {
+
+            aguardarCondicao(
+                    sala::podeIniciar,
+                    5
+            );
+
+        } catch (InterruptedException e) {
+
+            Thread.currentThread().interrupt();
+
+            throw new AssertionError(
+                    "Espera pelas conexões interrompida.",
+                    e
+            );
+        }
+
+        assertTrue(sala.podeIniciar());
+
         IniciarPartidaResponse resposta =
                 cliente1.iniciarPartida(
                         IniciarPartidaRequest.newBuilder()
@@ -733,7 +1322,49 @@ class DesceUmaSegurancaTest {
                 );
 
         assertTrue(resposta.getIniciada());
+
+        iniciarHeartbeats();
+
+        try {
+
+            assertTrue(
+                    observadorPrincipal1.aguardarPrimeiroEstado(),
+                    "Vitor não recebeu o estado inicial."
+            );
+
+            assertTrue(
+                    observadorPrincipal2.aguardarPrimeiroEstado(),
+                    "Yago não recebeu o estado inicial."
+            );
+
+        } catch (InterruptedException e) {
+
+            Thread.currentThread().interrupt();
+
+            throw new AssertionError(
+                    "Espera pelo estado inicial interrompida.",
+                    e
+            );
+        }
+
+        assertEquals(
+                1,
+                quantidadeStreams(token1)
+        );
+
+        assertEquals(
+                1,
+                quantidadeStreams(token2)
+        );
+
+        assertFalse(
+                consultarEstado().getPartidaPausada()
+        );
     }
+
+    // ==========================================
+    // AUXILIAR - CRIAÇÃO DE REQUEST
+    // ==========================================
 
     private EstadoJogoRequest criarRequest(String token) {
 
@@ -743,62 +1374,156 @@ class DesceUmaSegurancaTest {
                 .build();
     }
 
+    // ==========================================
+    // AUXILIAR - CONSULTA DE ESTADO
+    // ==========================================
+
+    private EstadoJogoResponse consultarEstado() {
+
+        return cliente1
+                .withDeadlineAfter(
+                        2, TimeUnit.SECONDS
+                )
+                .consultarEstadoJogo(
+                        criarRequest(token1)
+                );
+    }
+
+    // ==========================================
+    // AUXILIAR - VERIFICAR CONEXÃO
+    // ==========================================
+
     private boolean jogadorConectado(String nome) {
+
+        return consultarEstado()
+                .getJogadoresList()
+                .stream()
+                .filter(jogador ->
+                        jogador.getNome().equals(nome)
+                )
+                .anyMatch(
+                        JogadorMensagem::getConectado
+                );
+    }
+
+    // ==========================================
+    // AUXILIAR - ENVIAR HEARTBEAT
+    // ==========================================
+
+    private void enviarHeartbeat(
+            DesceUmaServiceGrpc.DesceUmaServiceBlockingStub cliente,
+            String token) {
+
+        HeartbeatResponse resposta = cliente
+                .withDeadlineAfter(
+                        2, TimeUnit.SECONDS
+                )
+                .heartbeat(
+                        AcaoSimplesRequest.newBuilder()
+                                .setCodigoSala(codigoSala)
+                                .setTokenJogador(token)
+                                .build()
+                );
+
+        assertTrue(
+                resposta.getRecebido()
+        );
+    }
+
+    // ==========================================
+    // AUXILIAR - HEARTBEAT PERIÓDICO
+    // ==========================================
+
+    private void enviarHeartbeatPeriodico(
+            DesceUmaServiceGrpc.DesceUmaServiceBlockingStub cliente,
+            String token) {
 
         try {
 
-            EstadoJogoResponse estado = cliente1
-                    .withDeadlineAfter(2, TimeUnit.SECONDS)
-                    .consultarEstadoJogo(
-                            criarRequest(token1)
-                    );
-
-            return estado.getJogadoresList()
-                    .stream()
-                    .filter(jogador ->
-                            jogador.getNome().equals(nome)
-                    )
-                    .anyMatch(JogadorMensagem::getConectado);
+            enviarHeartbeat(cliente, token);
 
         } catch (StatusRuntimeException e) {
 
-            if (e.getStatus().getCode()
-                    == Status.Code.RESOURCE_EXHAUSTED) {
+            Status.Code codigo =
+                    e.getStatus().getCode();
 
-                // Aguarda a recuperação da cota antes
-                // de consultar novamente a presença.
+            // O bloqueio de requisições e a remoção
+            // de salas são provocados intencionalmente
+            // em determinados testes.
 
-                try {
+            if (codigo != Status.Code.RESOURCE_EXHAUSTED
+                    && codigo != Status.Code.NOT_FOUND) {
 
-                    Thread.sleep(1100);
-
-                } catch (InterruptedException ex) {
-
-                    Thread.currentThread().interrupt();
-
-                    throw new AssertionError(
-                            "Consulta de presença interrompida.",
-                            ex
-                    );
-                }
-
-                EstadoJogoResponse estado = cliente1
-                        .withDeadlineAfter(2, TimeUnit.SECONDS)
-                        .consultarEstadoJogo(
-                                criarRequest(token1)
-                        );
-
-                return estado.getJogadoresList()
-                        .stream()
-                        .filter(jogador ->
-                                jogador.getNome().equals(nome)
-                        )
-                        .anyMatch(JogadorMensagem::getConectado);
+                erroHeartbeat.compareAndSet(
+                        null,
+                        e
+                );
             }
 
-            throw e;
+        } catch (RuntimeException | AssertionError e) {
+
+            erroHeartbeat.compareAndSet(
+                    null,
+                    e
+            );
         }
     }
+
+    // ==========================================
+    // AUXILIAR - INICIAR HEARTBEATS
+    // ==========================================
+
+    private void iniciarHeartbeats() {
+
+        executorHeartbeat =
+                Executors.newScheduledThreadPool(2);
+
+        executorHeartbeat.scheduleAtFixedRate(
+                () -> {
+
+                    if (heartbeatJogador1) {
+
+                        enviarHeartbeatPeriodico(
+                                cliente1,
+                                token1
+                        );
+                    }
+                },
+
+                ConfiguracaoServidor
+                        .INTERVALO_HEARTBEAT_SEGUNDOS,
+
+                ConfiguracaoServidor
+                        .INTERVALO_HEARTBEAT_SEGUNDOS,
+
+                TimeUnit.SECONDS
+        );
+
+        executorHeartbeat.scheduleAtFixedRate(
+                () -> {
+
+                    if (heartbeatJogador2) {
+
+                        enviarHeartbeatPeriodico(
+                                cliente2,
+                                token2
+                        );
+                    }
+                },
+
+                ConfiguracaoServidor
+                        .INTERVALO_HEARTBEAT_SEGUNDOS,
+
+                ConfiguracaoServidor
+                        .INTERVALO_HEARTBEAT_SEGUNDOS,
+
+                TimeUnit.SECONDS
+        );
+    }
+
+    // ==========================================
+    // AUXILIAR - ALTERAR TEMPO
+    // ==========================================
 
     private void alterarTempo(
             Sala sala,
@@ -815,26 +1540,17 @@ class DesceUmaSegurancaTest {
                 - TimeUnit.MINUTES.toNanos(minutos);
 
         synchronized (sala) {
+
             campo.set(sala, instante);
         }
     }
 
-    private Object lerAtributo(
-            Sala sala,
-            String atributo
-    ) throws Exception {
+    // ==========================================
+    // AUXILIAR - EXECUTAR LIMPEZA
+    // ==========================================
 
-        Field campo = Sala.class
-                .getDeclaredField(atributo);
-
-        campo.setAccessible(true);
-
-        synchronized (sala) {
-            return campo.get(sala);
-        }
-    }
-
-    private void executarLimpeza() throws Exception {
+    private void executarLimpeza()
+            throws Exception {
 
         Method metodo = SalaService.class
                 .getDeclaredMethod(
@@ -845,6 +1561,10 @@ class DesceUmaSegurancaTest {
 
         metodo.invoke(salaService);
     }
+
+    // ==========================================
+    // AUXILIAR - AGUARDAR CONDIÇÃO
+    // ==========================================
 
     private void aguardarCondicao(
             BooleanSupplier condicao,
@@ -859,10 +1579,11 @@ class DesceUmaSegurancaTest {
         while (System.nanoTime() - inicio < limite) {
 
             if (condicao.getAsBoolean()) {
+
                 return;
             }
 
-            Thread.sleep(50);
+            Thread.sleep(500);
         }
 
         assertTrue(
@@ -882,7 +1603,9 @@ class DesceUmaSegurancaTest {
             try {
 
                 cliente1
-                        .withDeadlineAfter(2, TimeUnit.SECONDS)
+                        .withDeadlineAfter(
+                                2, TimeUnit.SECONDS
+                        )
                         .consultarEstadoJogo(
                                 criarRequest(token1)
                         );
@@ -924,7 +1647,10 @@ class DesceUmaSegurancaTest {
 
             synchronized (sala) {
 
-                return (Long) metodo.invoke(sala, token);
+                return (Long) metodo.invoke(
+                        sala,
+                        token
+                );
             }
 
         } catch (ReflectiveOperationException e) {
@@ -953,6 +1679,8 @@ class DesceUmaSegurancaTest {
 
         private volatile Throwable erro;
 
+        private volatile EstadoJogoResponse ultimoEstado;
+
         void iniciar(
                 DesceUmaServiceGrpc.DesceUmaServiceStub stub,
                 EstadoJogoRequest request
@@ -962,13 +1690,17 @@ class DesceUmaSegurancaTest {
                     .withCancellation();
 
             contexto.run(
-                    () -> stub.acompanharJogo(request, this)
+                    () -> stub.acompanharJogo(
+                            request,
+                            this
+                    )
             );
         }
 
         void cancelar() {
 
             if (contexto != null) {
+
                 contexto.cancel(null);
             }
         }
@@ -977,7 +1709,8 @@ class DesceUmaSegurancaTest {
                 throws InterruptedException {
 
             return encerramento.await(
-                    5, TimeUnit.SECONDS
+                    5,
+                    TimeUnit.SECONDS
             );
         }
 
@@ -985,12 +1718,20 @@ class DesceUmaSegurancaTest {
                 throws InterruptedException {
 
             return primeiroEstado.await(
-                    5, TimeUnit.SECONDS
+                    5,
+                    TimeUnit.SECONDS
             );
+        }
+
+        EstadoJogoResponse getUltimoEstado() {
+
+            return ultimoEstado;
         }
 
         @Override
         public void onNext(EstadoJogoResponse estado) {
+
+            ultimoEstado = estado;
 
             primeiroEstado.countDown();
         }

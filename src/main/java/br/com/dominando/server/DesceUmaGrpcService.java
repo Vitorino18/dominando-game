@@ -2,11 +2,13 @@ package br.com.dominando.server;
 
 import br.com.dominando.grpc.*;
 import br.com.dominando.model.*;
+import br.com.dominando.service.SalaService;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import io.grpc.StatusRuntimeException;
+import br.com.dominando.mapper.GrpcMapper;
 
 public class DesceUmaGrpcService extends DesceUmaServiceGrpc.DesceUmaServiceImplBase{
     private final SalaService salaService;
@@ -18,7 +20,6 @@ public class DesceUmaGrpcService extends DesceUmaServiceGrpc.DesceUmaServiceImpl
 
     @Override
     public void criarSala(CriarSalaRequest request, StreamObserver<CriarSalaResponse> responseObserver) {
-
         try {
             Sala sala = salaService.criarSala(request.getNomeCriador());
 
@@ -175,20 +176,12 @@ public class DesceUmaGrpcService extends DesceUmaServiceGrpc.DesceUmaServiceImpl
         }
     }
 
-    private TipoPetiscos converterTipoPetisco(TipoPetiscoMensagem tipo) {
-        return switch (tipo) {
-            case OVO_COLORIDO -> TipoPetiscos.OVO_COLORIDO;
-            case COXINHA -> TipoPetiscos.COXINHA;
-            case TORRESMO -> TipoPetiscos.TORRESMO;
-            default -> throw new IllegalArgumentException("Tipo de petisco inválido.");
-        };
-    }
-
     @Override
     public void comprarPetisco(ComprarPetiscoRequest request, StreamObserver<ComprarPetiscoResponse> responseObserver) {
         try {
             Sala sala = buscarSalaAutorizada(request.getCodigoSala(), request.getTokenJogador());
-            TipoPetiscos tipo = converterTipoPetisco(request.getTipo());
+
+            TipoPetiscos tipo = GrpcMapper.converterTipoPetisco(request.getTipo());
 
             ResultadoPetiscosLoja resultado = sala.comprarPetisco(request.getTokenJogador(), tipo);
 
@@ -207,7 +200,7 @@ public class DesceUmaGrpcService extends DesceUmaServiceGrpc.DesceUmaServiceImpl
         try {
             Sala sala = buscarSalaAutorizada(request.getCodigoSala(), request.getTokenJogador());
 
-            TipoPetiscos tipo = converterTipoPetisco(request.getTipo());
+            TipoPetiscos tipo = GrpcMapper.converterTipoPetisco(request.getTipo());
 
             Integer indicePeca = request.hasIndicePeca() ? request.getIndicePeca() : null;
 
@@ -216,15 +209,13 @@ public class DesceUmaGrpcService extends DesceUmaServiceGrpc.DesceUmaServiceImpl
             UtilizarPetiscoResponse.Builder resposta = UtilizarPetiscoResponse.newBuilder().setResultado(uso.resultado().name());
 
             if (uso.sucesso() && uso.pecaRevelada() != null) {
-                Peca peca = uso.pecaRevelada();
-                PecaMensagem pecaMensagem = PecaMensagem.newBuilder().setLadoA(peca.getLadoA()).setLadoB(peca.getLadoB()).build();
-
-                resposta.setPecaRevelada(pecaMensagem);
+                resposta.setPecaRevelada(GrpcMapper.converterPeca(uso.pecaRevelada()));
                 resposta.setDuracaoRevelacaoSegundos(uso.duracaoRevelacaoSegundos());
             }
 
             responseObserver.onNext(resposta.build());
             responseObserver.onCompleted();
+
         } catch (RuntimeException e) {
             responderErro(responseObserver, e);
         }

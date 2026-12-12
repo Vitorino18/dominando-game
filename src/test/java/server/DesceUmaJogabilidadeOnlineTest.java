@@ -1,6 +1,7 @@
 package server;
 
 import br.com.dominando.grpc.*;
+import br.com.dominando.server.ConfiguracaoServidor;
 
 import io.grpc.*;
 import io.grpc.stub.StreamObserver;
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -25,6 +27,10 @@ class DesceUmaJogabilidadeOnlineTest {
 
     private static final int PORTA = 443;
 
+    private static final int INTERVALO_ACOES_MS = 250;
+    private static final int MAX_ITERACOES_BUSCA = 500;
+    private static final int TEMPO_MAXIMO_BUSCA_MINUTOS = 5;
+
     private ManagedChannel canal1;
     private ManagedChannel canal2;
 
@@ -38,8 +44,20 @@ class DesceUmaJogabilidadeOnlineTest {
     private String token1;
     private String token2;
 
+    private ObservadorEstado observador1;
+    private ObservadorEstado observador2;
+
+    private ScheduledExecutorService executorHeartbeat;
+
+    private final AtomicReference<Throwable> erroHeartbeat =
+            new AtomicReference<>();
+
+    // ==========================================
+    // CONFIGURACAO
+    // ==========================================
+
     @BeforeEach
-    void configurar() {
+    void configurar() throws Exception {
 
         canal1 = criarCanal();
         canal2 = criarCanal();
@@ -56,11 +74,51 @@ class DesceUmaJogabilidadeOnlineTest {
     @AfterEach
     void finalizar() throws InterruptedException {
 
-        canal1.shutdownNow();
-        canal2.shutdownNow();
+        if (executorHeartbeat != null) {
 
-        canal1.awaitTermination(5, TimeUnit.SECONDS);
-        canal2.awaitTermination(5, TimeUnit.SECONDS);
+            executorHeartbeat.shutdown();
+
+            if (!executorHeartbeat.awaitTermination(
+                    5, TimeUnit.SECONDS)) {
+
+                executorHeartbeat.shutdownNow();
+
+                executorHeartbeat.awaitTermination(
+                        5, TimeUnit.SECONDS
+                );
+            }
+        }
+
+        if (observador1 != null) {
+            observador1.cancelar();
+        }
+
+        if (observador2 != null) {
+            observador2.cancelar();
+        }
+
+        if (canal1 != null) {
+
+            canal1.shutdownNow();
+
+            canal1.awaitTermination(
+                    5, TimeUnit.SECONDS
+            );
+        }
+
+        if (canal2 != null) {
+
+            canal2.shutdownNow();
+
+            canal2.awaitTermination(
+                    5, TimeUnit.SECONDS
+            );
+        }
+
+        assertNull(
+                erroHeartbeat.get(),
+                "Ocorreu uma falha no envio de heartbeat."
+        );
     }
 
     // ==========================================
@@ -316,8 +374,6 @@ class DesceUmaJogabilidadeOnlineTest {
 
         JogadaInicial inicial = identificarJogadaInicial();
 
-        // Com a mesa vazia, existe jogada valida.
-
         AcaoJogoResponse compraBloqueada =
                 comprarPeca(inicial.jogador());
 
@@ -328,12 +384,13 @@ class DesceUmaJogabilidadeOnlineTest {
 
         executarPrimeiraJogada();
 
-        // Procura um turno sem jogadas validas.
-
         EstadoJogoResponse antes =
                 procurarTurnoSemJogada();
 
         String jogador = antes.getJogadorDaVez();
+
+        assertFalse(possuiJogadaValida(antes));
+        assertTrue(antes.getPecasBaralho() > 0);
 
         AcaoJogoResponse resposta = comprarPeca(jogador);
 
@@ -359,8 +416,6 @@ class DesceUmaJogabilidadeOnlineTest {
                 jogador,
                 depois.getJogadorDaVez()
         );
-
-        // Uma segunda compra deve ser bloqueada.
 
         AcaoJogoResponse segundaCompra =
                 comprarPeca(jogador);
@@ -417,12 +472,38 @@ class DesceUmaJogabilidadeOnlineTest {
 
         String jogador = antes.getJogadorDaVez();
 
+        assertFalse(possuiJogadaValida(antes));
+        assertTrue(antes.getPecasBaralho() > 0);
+
         AcaoJogoResponse semComprar =
                 passarVez(jogador);
 
         assertEquals(
                 "NAO_PODE_PASSAR_SEM_COMPRAR",
                 semComprar.getResultado()
+        );
+
+        EstadoJogoResponse aposTentativa =
+                consultarEstado(jogador);
+
+        assertEquals(
+                jogador,
+                aposTentativa.getJogadorDaVez()
+        );
+
+        assertEquals(
+                antes.getMinhaMaoList(),
+                aposTentativa.getMinhaMaoList()
+        );
+
+        assertEquals(
+                antes.getPecasMesaList(),
+                aposTentativa.getPecasMesaList()
+        );
+
+        assertEquals(
+                antes.getPecasBaralho(),
+                aposTentativa.getPecasBaralho()
         );
 
         AcaoJogoResponse compra =
@@ -435,6 +516,21 @@ class DesceUmaJogabilidadeOnlineTest {
 
         EstadoJogoResponse depoisDaCompra =
                 consultarEstado(jogador);
+
+        assertEquals(
+                jogador,
+                depoisDaCompra.getJogadorDaVez()
+        );
+
+        assertEquals(
+                antes.getMinhaMaoCount() + 1,
+                depoisDaCompra.getMinhaMaoCount()
+        );
+
+        assertEquals(
+                antes.getPecasBaralho() - 1,
+                depoisDaCompra.getPecasBaralho()
+        );
 
         AcaoJogoResponse passagem =
                 passarVez(jogador);
@@ -459,11 +555,21 @@ class DesceUmaJogabilidadeOnlineTest {
                     passagem.getResultado()
             );
 
-            assertEquals(
-                    adversario(jogador),
-                    consultarEstado(jogador)
-                            .getJogadorDaVez()
-            );
+            EstadoJogoResponse depois =
+                    consultarEstado(jogador);
+
+            if (depois.getNumeroRodada()
+                    == depoisDaCompra.getNumeroRodada()
+                    && depois.getFase()
+                    == FasePartidaMensagem.EM_ANDAMENTO
+                    && depois.getPecasMesaCount()
+                    == depoisDaCompra.getPecasMesaCount()) {
+
+                assertEquals(
+                        adversario(jogador),
+                        depois.getJogadorDaVez()
+                );
+            }
         }
 
         System.out.println(
@@ -488,7 +594,11 @@ class DesceUmaJogabilidadeOnlineTest {
             EstadoJogoResponse estado =
                     consultarJogadorDaVez();
 
-            if (estado.getNumeroRodada() != 1) {
+            if (estado.getNumeroRodada() != 1
+                    || estado.getFase()
+                    != FasePartidaMensagem.EM_ANDAMENTO
+                    || estado.getPecasMesaCount() == 0) {
+
                 break;
             }
 
@@ -536,7 +646,7 @@ class DesceUmaJogabilidadeOnlineTest {
                     resposta.getResultado()
             );
 
-            Thread.sleep(200);
+            Thread.sleep(INTERVALO_ACOES_MS);
         }
 
         assertNotNull(
@@ -593,74 +703,55 @@ class DesceUmaJogabilidadeOnlineTest {
     void deveNotificarAmbosJogadoresAposJogada()
             throws Exception {
 
-        ObservadorEstado observador1 =
-                new ObservadorEstado();
+        JogadaInicial inicial =
+                executarPrimeiraJogada();
 
-        ObservadorEstado observador2 =
-                new ObservadorEstado();
+        EstadoJogoResponse estado1 =
+                observador1.aguardarMesa(1);
 
-        try {
+        EstadoJogoResponse estado2 =
+                observador2.aguardarMesa(1);
 
-            observador1.iniciar(
-                    async1,
-                    criarRequest("Vitor")
-            );
+        assertEquals(
+                estado1.getPecasMesaList(),
+                estado2.getPecasMesaList()
+        );
 
-            observador2.iniciar(
-                    async2,
-                    criarRequest("Yago")
-            );
+        assertEquals(
+                identificarPeca(inicial.peca()),
+                identificarPeca(estado1.getPecasMesa(0))
+        );
 
-            observador1.aguardarMesa(0);
-            observador2.aguardarMesa(0);
+        assertEquals(
+                adversario(inicial.jogador()),
+                estado1.getJogadorDaVez()
+        );
 
-            JogadaInicial inicial =
-                    executarPrimeiraJogada();
+        assertEquals(
+                estado1.getJogadorDaVez(),
+                estado2.getJogadorDaVez()
+        );
 
-            EstadoJogoResponse estado1 =
-                    observador1.aguardarMesa(1);
+        if ("Vitor".equals(inicial.jogador())) {
 
-            EstadoJogoResponse estado2 =
-                    observador2.aguardarMesa(1);
+            assertEquals(6, estado1.getMinhaMaoCount());
+            assertEquals(7, estado2.getMinhaMaoCount());
 
-            assertEquals(
-                    estado1.getPecasMesaList(),
-                    estado2.getPecasMesaList()
-            );
+        } else {
 
-            assertEquals(
-                    adversario(inicial.jogador()),
-                    estado1.getJogadorDaVez()
-            );
-
-            assertEquals(
-                    estado1.getJogadorDaVez(),
-                    estado2.getJogadorDaVez()
-            );
-
-            if ("Vitor".equals(inicial.jogador())) {
-
-                assertEquals(6, estado1.getMinhaMaoCount());
-                assertEquals(7, estado2.getMinhaMaoCount());
-
-            } else {
-
-                assertEquals(7, estado1.getMinhaMaoCount());
-                assertEquals(6, estado2.getMinhaMaoCount());
-            }
-
-            assertNull(observador1.erro);
-            assertNull(observador2.erro);
-
-            System.out.println(
-                    "[ONLINE] Ambos receberam a jogada pelo streaming."
-            );
-
-        } finally {
-
-            observador1.cancelar();
-            observador2.cancelar();
+            assertEquals(7, estado1.getMinhaMaoCount());
+            assertEquals(6, estado2.getMinhaMaoCount());
         }
+
+        assertFalse(estado1.getPartidaPausada());
+        assertFalse(estado2.getPartidaPausada());
+
+        assertNull(observador1.erro);
+        assertNull(observador2.erro);
+
+        System.out.println(
+                "[ONLINE] Ambos receberam a jogada pelo streaming."
+        );
     }
 
     // ==========================================
@@ -675,7 +766,102 @@ class DesceUmaJogabilidadeOnlineTest {
                 .build();
     }
 
-    private void prepararPartida() {
+    // ==========================================
+    // HEARTBEAT
+    // ==========================================
+
+    private void enviarHeartbeat(String jogador) {
+
+        HeartbeatResponse resposta =
+                clienteDoJogador(jogador)
+                        .withDeadlineAfter(3, TimeUnit.SECONDS)
+                        .heartbeat(criarAcaoSimples(jogador));
+
+        assertTrue(resposta.getRecebido());
+    }
+
+    private void enviarHeartbeatPeriodico(String jogador) {
+
+        try {
+
+            enviarHeartbeat(jogador);
+
+        } catch (RuntimeException | AssertionError erro) {
+
+            erroHeartbeat.compareAndSet(null, erro);
+        }
+    }
+
+    private void iniciarHeartbeats() {
+
+        enviarHeartbeat("Vitor");
+        enviarHeartbeat("Yago");
+
+        executorHeartbeat =
+                Executors.newScheduledThreadPool(2);
+
+        int intervalo =
+                ConfiguracaoServidor.INTERVALO_HEARTBEAT_SEGUNDOS;
+
+        executorHeartbeat.scheduleAtFixedRate(
+                () -> enviarHeartbeatPeriodico("Vitor"),
+                intervalo,
+                intervalo,
+                TimeUnit.SECONDS
+        );
+
+        executorHeartbeat.scheduleAtFixedRate(
+                () -> enviarHeartbeatPeriodico("Yago"),
+                intervalo,
+                intervalo,
+                TimeUnit.SECONDS
+        );
+    }
+
+    // ==========================================
+    // AGUARDAR JOGADORES CONECTADOS
+    // ==========================================
+
+    private void aguardarInicioDisponivel()
+            throws InterruptedException {
+
+        long prazo = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(15);
+
+        while (System.nanoTime() - prazo < 0) {
+
+            assertNull(erroHeartbeat.get());
+            assertNull(observador1.erro);
+            assertNull(observador2.erro);
+
+            ConsultarSalaResponse resposta = cliente1
+                    .withDeadlineAfter(5, TimeUnit.SECONDS)
+                    .consultarSala(
+                            ConsultarSalaRequest.newBuilder()
+                                    .setCodigoSala(codigoSala)
+                                    .setTokenJogador(token1)
+                                    .build()
+                    );
+
+            if (resposta.getPodeIniciar()) {
+                return;
+            }
+
+            Thread.sleep(500);
+        }
+
+        fail(
+                "Os jogadores nao ficaram disponiveis "
+                        + "para iniciar a partida."
+        );
+    }
+
+    // ==========================================
+    // PREPARAR PARTIDA
+    // ==========================================
+
+    private void prepararPartida()
+            throws InterruptedException {
 
         CriarSalaResponse criacao = cliente1
                 .withDeadlineAfter(10, TimeUnit.SECONDS)
@@ -699,6 +885,23 @@ class DesceUmaJogabilidadeOnlineTest {
 
         token2 = entrada.getTokenJogador();
 
+        iniciarHeartbeats();
+
+        observador1 = new ObservadorEstado();
+        observador2 = new ObservadorEstado();
+
+        observador1.iniciar(
+                async1,
+                criarRequest("Vitor")
+        );
+
+        observador2.iniciar(
+                async2,
+                criarRequest("Yago")
+        );
+
+        aguardarInicioDisponivel();
+
         IniciarPartidaResponse inicio = cliente1
                 .withDeadlineAfter(10, TimeUnit.SECONDS)
                 .iniciarPartida(
@@ -709,6 +912,38 @@ class DesceUmaJogabilidadeOnlineTest {
                 );
 
         assertTrue(inicio.getIniciada());
+
+        EstadoJogoResponse estado1 =
+                observador1.aguardarMesa(0);
+
+        EstadoJogoResponse estado2 =
+                observador2.aguardarMesa(0);
+
+        assertFalse(estado1.getPartidaPausada());
+        assertFalse(estado2.getPartidaPausada());
+
+        assertEquals(2, estado1.getJogadoresCount());
+        assertEquals(2, estado2.getJogadoresCount());
+
+        assertTrue(
+                estado1.getJogadoresList()
+                        .stream()
+                        .allMatch(JogadorMensagem::getConectado)
+        );
+
+        assertTrue(
+                estado2.getJogadoresList()
+                        .stream()
+                        .allMatch(JogadorMensagem::getConectado)
+        );
+
+        System.out.println(
+                "[ONLINE] Sala preparada: " + codigoSala
+        );
+
+        System.out.println(
+                "[ONLINE] Ambos os jogadores conectados."
+        );
     }
 
     // ==========================================
@@ -856,7 +1091,14 @@ class DesceUmaJogabilidadeOnlineTest {
             return estado;
         }
 
-        return consultarEstado("Yago");
+        if ("Yago".equals(estado.getJogadorDaVez())) {
+            return consultarEstado("Yago");
+        }
+
+        return fail(
+                "Jogador da vez invalido: "
+                        + estado.getJogadorDaVez()
+        );
     }
 
     private JogadaInicial identificarJogadaInicial() {
@@ -945,6 +1187,35 @@ class DesceUmaJogabilidadeOnlineTest {
                 || peca.getLadoB() == ponta;
     }
 
+    private int indiceMaiorBucha(
+            EstadoJogoResponse estado
+    ) {
+
+        int indiceMaior = -1;
+        int maiorPrioridade = -1;
+
+        for (int i = 0; i < estado.getMinhaMaoCount(); i++) {
+
+            PecaMensagem peca =
+                    estado.getMinhaMao(i);
+
+            boolean bucha =
+                    peca.getLadoA() == peca.getLadoB();
+
+            int prioridade = bucha
+                    ? 100 + peca.getLadoA()
+                    : peca.getLadoA() + peca.getLadoB();
+
+            if (prioridade > maiorPrioridade) {
+
+                maiorPrioridade = prioridade;
+                indiceMaior = i;
+            }
+        }
+
+        return indiceMaior;
+    }
+
     private JogadaPossivel encontrarJogadaValida(
             EstadoJogoResponse estado
     ) {
@@ -955,8 +1226,12 @@ class DesceUmaJogabilidadeOnlineTest {
 
         if (estado.getPecasMesaCount() == 0) {
 
+            int indice = estado.getNumeroRodada() == 1
+                    ? indiceMaiorBucha(estado)
+                    : 0;
+
             return new JogadaPossivel(
-                    0,
+                    indice,
                     LadoJogada.DIREITA
             );
         }
@@ -1003,62 +1278,297 @@ class DesceUmaJogabilidadeOnlineTest {
         return encontrarJogadaValida(estado) != null;
     }
 
+    // ==========================================
+    // VERIFICAR CONEXOES DURANTE A BUSCA
+    // ==========================================
+
+    private void verificarConexoes(
+            EstadoJogoResponse estado
+    ) {
+
+        assertNull(
+                erroHeartbeat.get(),
+                "Falha inesperada no heartbeat."
+        );
+
+        assertNull(
+                observador1.erro,
+                "Falha no streaming de Vitor."
+        );
+
+        assertNull(
+                observador2.erro,
+                "Falha no streaming de Yago."
+        );
+
+        assertFalse(
+                estado.getPartidaPausada(),
+                "A partida foi pausada durante a busca."
+        );
+
+        assertEquals(
+                2,
+                estado.getJogadoresCount()
+        );
+
+        assertTrue(
+                estado.getJogadoresList()
+                        .stream()
+                        .allMatch(JogadorMensagem::getConectado),
+                "Existe um jogador desconectado."
+        );
+    }
+
+    // ==========================================
+    // VALIDAR RESULTADO DE JOGADA AUTOMATICA
+    // ==========================================
+
+    private void validarJogadaAutomatica(
+            AcaoJogoResponse resposta
+    ) {
+
+        String resultado = resposta.getResultado();
+
+        assertTrue(
+                "JOGADA_VALIDA".equals(resultado)
+                        || "PARTIDA_ENCERRADA".equals(resultado),
+                "Resultado inesperado da jogada: "
+                        + resultado
+        );
+    }
+
+    // ==========================================
+    // VALIDAR RESULTADO DE PASSAGEM AUTOMATICA
+    // ==========================================
+
+    private void validarPassagemAutomatica(
+            AcaoJogoResponse resposta
+    ) {
+
+        String resultado = resposta.getResultado();
+
+        assertTrue(
+                "VEZ_PASSADA".equals(resultado)
+                        || "PARTIDA_ENCERRADA".equals(resultado),
+                "Resultado inesperado da passagem: "
+                        + resultado
+        );
+    }
+
+    // ==========================================
+    // AGUARDAR ENCERRAMENTO DA LOJA OU PREPARACAO
+    // ==========================================
+
+    private void aguardarRetornoDaJogabilidade(
+            long prazoBusca
+    ) throws InterruptedException {
+
+        long prazoFase = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(55);
+
+        while (System.nanoTime() - prazoFase < 0
+                && System.nanoTime() - prazoBusca < 0) {
+
+            EstadoJogoResponse estado =
+                    consultarEstado("Vitor");
+
+            verificarConexoes(estado);
+
+            if (estado.getCompeticaoEncerrada()) {
+                return;
+            }
+
+            if (estado.getFase()
+                    == FasePartidaMensagem.EM_ANDAMENTO) {
+
+                System.out.println(
+                        "[ONLINE] Rodada "
+                                + estado.getNumeroRodada()
+                                + " iniciada."
+                );
+
+                return;
+            }
+
+            assertTrue(
+                    estado.getFase()
+                            == FasePartidaMensagem.LOJA_PETISCOS
+                            || estado.getFase()
+                            == FasePartidaMensagem.PREPARACAO_RODADA,
+                    "Fase inesperada durante a espera: "
+                            + estado.getFase()
+            );
+
+            Thread.sleep(500);
+        }
+
+        fail(
+                "A loja ou preparacao nao foi encerrada "
+                        + "dentro do tempo esperado."
+        );
+    }
+
+    // ==========================================
+    // PROCURAR TURNO SEM JOGADA VALIDA
+    // ==========================================
+
     private EstadoJogoResponse procurarTurnoSemJogada()
             throws InterruptedException {
 
-        // Limita a busca a 30 turnos da primeira rodada.
+        long prazoBusca = System.nanoTime()
+                + TimeUnit.MINUTES.toNanos(
+                TEMPO_MAXIMO_BUSCA_MINUTOS
+        );
 
-        for (int tentativa = 0; tentativa < 30; tentativa++) {
+        int ultimaRodada = -1;
 
-            EstadoJogoResponse estado =
-                    consultarJogadorDaVez();
+        for (int tentativa = 0;
+             tentativa < MAX_ITERACOES_BUSCA;
+             tentativa++) {
 
-            if (estado.getNumeroRodada() != 1) {
+            if (System.nanoTime() - prazoBusca >= 0) {
                 break;
+            }
+
+            EstadoJogoResponse estadoPublico =
+                    consultarEstado("Vitor");
+
+            verificarConexoes(estadoPublico);
+
+            if (estadoPublico.getCompeticaoEncerrada()) {
+
+                return fail(
+                        "A competicao terminou antes de encontrar "
+                                + "um turno sem jogada valida "
+                                + "com pecas disponiveis no baralho."
+                );
+            }
+
+            if (estadoPublico.getFase()
+                    == FasePartidaMensagem.LOJA_PETISCOS
+                    || estadoPublico.getFase()
+                    == FasePartidaMensagem.PREPARACAO_RODADA) {
+
+                System.out.println(
+                        "[ONLINE] Aguardando encerramento da fase: "
+                                + estadoPublico.getFase()
+                );
+
+                aguardarRetornoDaJogabilidade(prazoBusca);
+
+                continue;
             }
 
             assertEquals(
                     FasePartidaMensagem.EM_ANDAMENTO,
-                    estado.getFase()
+                    estadoPublico.getFase()
+            );
+
+            if (estadoPublico.getNumeroRodada()
+                    != ultimaRodada) {
+
+                ultimaRodada =
+                        estadoPublico.getNumeroRodada();
+
+                System.out.println(
+                        "[ONLINE] Procurando turno sem jogada "
+                                + "na rodada "
+                                + ultimaRodada
+                );
+            }
+
+            String jogador =
+                    estadoPublico.getJogadorDaVez();
+
+            assertTrue(
+                    "Vitor".equals(jogador)
+                            || "Yago".equals(jogador),
+                    "Jogador da vez invalido: " + jogador
+            );
+
+            EstadoJogoResponse estado =
+                    "Vitor".equals(jogador)
+                            ? estadoPublico
+                            : consultarEstado(jogador);
+
+            verificarConexoes(estado);
+
+            assertEquals(
+                    jogador,
+                    estado.getJogadorDaVez()
             );
 
             JogadaPossivel jogada =
                     encontrarJogadaValida(estado);
 
+            // Cenario necessario para testar compra e passagem:
+            // jogador sem jogada valida e baralho com pecas.
+
             if (jogada == null
                     && estado.getPecasBaralho() > 0) {
+
+                System.out.println(
+                        "[ONLINE] Turno sem jogada encontrado."
+                );
+
+                System.out.println(
+                        "[ONLINE] Jogador: " + jogador
+                );
+
+                System.out.println(
+                        "[ONLINE] Rodada: "
+                                + estado.getNumeroRodada()
+                );
+
+                System.out.println(
+                        "[ONLINE] Pecas no baralho: "
+                                + estado.getPecasBaralho()
+                );
 
                 return estado;
             }
 
-            if (jogada == null) {
-                break;
+            // Se existir jogada valida, joga normalmente.
+            // A busca continua mesmo que a rodada termine.
+
+            if (jogada != null) {
+
+                AcaoJogoResponse resposta = jogarPeca(
+                        jogador,
+                        jogada.indice(),
+                        jogada.lado()
+                );
+
+                validarJogadaAutomatica(resposta);
+
+                Thread.sleep(INTERVALO_ACOES_MS);
+
+                continue;
             }
 
-            AcaoJogoResponse resposta = jogarPeca(
-                    estado.getJogadorDaVez(),
-                    jogada.indice(),
-                    jogada.lado()
-            );
-
-            if ("PARTIDA_ENCERRADA".equals(
-                    resposta.getResultado())) {
-                break;
-            }
+            // Se nao houver jogada valida e o baralho
+            // estiver vazio, passa a vez.
 
             assertEquals(
-                    "JOGADA_VALIDA",
-                    resposta.getResultado()
+                    0,
+                    estado.getPecasBaralho()
             );
 
-            // Evita uma rajada artificial de requisicoes.
+            AcaoJogoResponse passagem =
+                    passarVez(jogador);
 
-            Thread.sleep(200);
+            validarPassagemAutomatica(passagem);
+
+            Thread.sleep(INTERVALO_ACOES_MS);
         }
 
         return fail(
-                "Nao foi encontrado um turno sem jogada "
-                        + "valida antes do fim da rodada."
+                "Nao foi encontrado um turno sem jogada valida "
+                        + "dentro de "
+                        + MAX_ITERACOES_BUSCA
+                        + " iteracoes ou "
+                        + TEMPO_MAXIMO_BUSCA_MINUTOS
+                        + " minutos."
         );
     }
 
@@ -1135,7 +1645,17 @@ class DesceUmaJogabilidadeOnlineTest {
 
                 if (estado != null
                         && estado.getPecasMesaCount()
-                        == quantidade) {
+                        == quantidade
+                        && estado.getFase()
+                        == FasePartidaMensagem.EM_ANDAMENTO
+                        && !estado.getPartidaPausada()
+                        && !estado.getCompeticaoEncerrada()
+                        && estado.getJogadoresCount() == 2
+                        && estado.getJogadoresList()
+                        .stream()
+                        .allMatch(
+                                JogadorMensagem::getConectado
+                        )) {
 
                     return estado;
                 }

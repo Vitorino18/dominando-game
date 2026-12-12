@@ -1,4 +1,8 @@
-package br.com.dominando.server;
+package br.com.dominando.service;
+
+import br.com.dominando.server.ConfiguracaoServidor;
+import br.com.dominando.server.ParticipanteSala;
+import br.com.dominando.server.Sala;
 
 import java.security.SecureRandom;
 import java.util.Locale;
@@ -24,10 +28,18 @@ public class SalaService {
                 return thread;
             });
 
+    private final ScheduledExecutorService executorConexoes = Executors.newSingleThreadScheduledExecutor(tarefa -> {
+                Thread thread = new Thread(tarefa, "monitor-conexoes");
+                thread.setDaemon(true);
+                return thread;});
+
 
     public SalaService() {
         executorLimpeza.scheduleWithFixedDelay(this::limparSalasExpiradas, ConfiguracaoServidor.INTERVALO_LIMPEZA_SEGUNDOS,
                 ConfiguracaoServidor.INTERVALO_LIMPEZA_SEGUNDOS, TimeUnit.SECONDS);
+
+        executorConexoes.scheduleWithFixedDelay(this::verificarConexoesDasSalas, ConfiguracaoServidor.INTERVALO_VERIFICACAO_CONEXAO_SEGUNDOS,
+                ConfiguracaoServidor.INTERVALO_VERIFICACAO_CONEXAO_SEGUNDOS, TimeUnit.SECONDS);
     }
 
 
@@ -114,6 +126,8 @@ public class SalaService {
         }
 
         executorLimpeza.shutdownNow();
+        executorConexoes.shutdownNow();
+        
         for (Sala sala : salas.values()) {
             removerSala(sala.getCodigo());
         }
@@ -145,5 +159,16 @@ public class SalaService {
             codigo.append(CARACTERES.charAt(indice));
         }
         return codigo.toString();
+    }
+
+    private void verificarConexoesDasSalas() {
+        for (Sala sala : salas.values()) {
+            try {
+                sala.verificarConexoes();
+            } catch (RuntimeException e) {
+                System.err.println("[CONEXÕES] Erro ao verificar sala: " + sala.getCodigo());
+                e.printStackTrace();
+            }
+        }
     }
 }

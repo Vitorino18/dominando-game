@@ -100,7 +100,7 @@ public class PartidaGeralTest {
     }
 
     @Test
-    void deveEncerrarCompeticaoNaQuintaVitoria() {
+    void deveEncerrarCompeticaoNaQuintaVitoria() throws InterruptedException {
         PartidaGeral geral = new PartidaGeral(List.of("Vitor", "Yago"));
 
         geral.inicioCompeticao();
@@ -108,34 +108,39 @@ public class PartidaGeralTest {
         Jogador vencedor = geral.getJogadores().getFirst();
 
         for (int i = 0; i < 5; i++) {
-            vencedor.limparMao();
-            geral.verificarFimPartida();
+            simularVitoria(geral, vencedor);
         }
 
         assertEquals(5, vencedor.getVitorias());
-        assertEquals(50, vencedor.getPontosPetiscos());
+        assertEquals(10, vencedor.getPontosPetiscos());
 
         assertTrue(geral.competicaoEncerrada());
         assertSame(vencedor, geral.getCampeao());
         assertNull(geral.getPartidaAtual());
+
+        assertEquals(FasePartida.ENCERRADA, geral.getFase());
+
+        assertEquals(MotivoEncerramento.VITORIA_NORMAL, geral.getMotivoEncerramento());
     }
 
     @Test
-    void naoDeveEncerrarCompeticaoComQuatroVitorias() {
+    void naoDeveEncerrarCompeticaoComQuatroVitorias() throws InterruptedException {
         PartidaGeral geral = new PartidaGeral(List.of("Vitor", "Yago"));
-
         geral.inicioCompeticao();
 
         Jogador vencedor = geral.getJogadores().getFirst();
 
         for (int i = 0; i < 4; i++) {
-            vencedor.limparMao();
-            geral.verificarFimPartida();
+            simularVitoria(geral, vencedor);
         }
 
         assertEquals(4, vencedor.getVitorias());
+        assertEquals(8, vencedor.getPontosPetiscos());
+
         assertFalse(geral.competicaoEncerrada());
-        assertNotNull(geral.getPartidaAtual());
+        assertNull(geral.getCampeao());
+
+        assertEquals(FasePartida.LOJA_PETISCOS, geral.getFase());
     }
 
     @Test
@@ -200,6 +205,36 @@ public class PartidaGeralTest {
 
         assertNotNull(geral.getJogadorInicialPartidaAtual());
         assertSame(geral.getJogadorInicialPartidaAtual(), geral.getPartidaAtual().getJogadorVez());
+    }
+
+
+    private void simularVitoria(PartidaGeral geral, Jogador vencedor) throws InterruptedException {
+
+        if (geral.getFase() == FasePartida.LOJA_PETISCOS) {
+
+            long limite = System.nanoTime()
+                    + java.util.concurrent.TimeUnit.SECONDS.toNanos(35);
+
+            while (geral.getFase() == FasePartida.LOJA_PETISCOS) {
+
+                geral.verificarEncerramentoLoja();
+
+                if (System.nanoTime() >= limite) {
+                    fail("A loja não encerrou dentro do prazo esperado.");
+                }
+
+                Thread.sleep(50);
+            }
+        }
+
+        assertEquals(FasePartida.EM_ANDAMENTO, geral.getFase());
+
+        int vitoriasAnteriores = vencedor.getVitorias();
+
+        vencedor.limparMao();
+        geral.verificarFimPartida();
+
+        assertEquals(vitoriasAnteriores + 1, vencedor.getVitorias());
     }
 
     private void adicionarPecaParaTeste(Jogador jogador, Peca peca) {

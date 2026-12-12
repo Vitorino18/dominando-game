@@ -4,6 +4,7 @@ import br.com.dominando.grpc.*;
 import br.com.dominando.model.*;
 import br.com.dominando.server.*;
 
+import br.com.dominando.service.SalaService;
 import io.grpc.Context;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
@@ -21,14 +22,20 @@ import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
-import br.com.dominando.grpc.*;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 public class DesceUmaPetiscosTest {
+
     private Server servidor;
+
     private ManagedChannel canalVitor;
     private ManagedChannel canalYago;
+
     private DesceUmaServiceGrpc.DesceUmaServiceBlockingStub stubVitor;
     private DesceUmaServiceGrpc.DesceUmaServiceBlockingStub stubYago;
 
@@ -37,6 +44,14 @@ public class DesceUmaPetiscosTest {
     private String codigoSala;
     private String tokenVitor;
     private String tokenYago;
+
+    private ObservadorEstado observadorVitor;
+    private ObservadorEstado observadorYago;
+
+    private ScheduledExecutorService executorHeartbeat;
+
+    private final AtomicReference<Throwable> erroHeartbeat =
+            new AtomicReference<>();
 
     // CONFIGURAÇÃO DO SERVIDOR E DOS CLIENTES //
 
@@ -86,6 +101,23 @@ public class DesceUmaPetiscosTest {
 
         tokenYago = entrada.getTokenJogador();
 
+        iniciarHeartbeats();
+
+        observadorVitor = new ObservadorEstado();
+        observadorYago = new ObservadorEstado();
+
+        observadorVitor.iniciar(
+                canalVitor,
+                criarRequest(tokenVitor)
+        );
+
+        observadorYago.iniciar(
+                canalYago,
+                criarRequest(tokenYago)
+        );
+
+        aguardarJogadoresConectados();
+
         IniciarPartidaResponse inicio =
                 stubVitor.iniciarPartida(
                         IniciarPartidaRequest.newBuilder()
@@ -109,6 +141,10 @@ public class DesceUmaPetiscosTest {
         );
 
         System.out.println(
+                "[OK] Ambos os jogadores conectados."
+        );
+
+        System.out.println(
                 "========================================"
         );
     }
@@ -116,25 +152,138 @@ public class DesceUmaPetiscosTest {
     @AfterEach
     void encerrar() throws Exception {
 
+        if (executorHeartbeat != null) {
+
+            executorHeartbeat.shutdown();
+
+            if (!executorHeartbeat.awaitTermination(
+                    5, TimeUnit.SECONDS)) {
+
+                executorHeartbeat.shutdownNow();
+                executorHeartbeat.awaitTermination(
+                        5, TimeUnit.SECONDS
+                );
+            }
+        }
+
+        if (observadorVitor != null) {
+            observadorVitor.cancelar();
+        }
+
+        if (observadorYago != null) {
+            observadorYago.cancelar();
+        }
+
         if (canalVitor != null) {
             canalVitor.shutdownNow();
-            canalVitor.awaitTermination(5, TimeUnit.SECONDS);
+            canalVitor.awaitTermination(
+                    5, TimeUnit.SECONDS
+            );
         }
 
         if (canalYago != null) {
             canalYago.shutdownNow();
-            canalYago.awaitTermination(5, TimeUnit.SECONDS);
+            canalYago.awaitTermination(
+                    5, TimeUnit.SECONDS
+            );
+        }
+
+        if (salaService != null) {
+            salaService.encerrar();
         }
 
         if (servidor != null) {
             servidor.shutdownNow();
-            servidor.awaitTermination(5, TimeUnit.SECONDS);
+            servidor.awaitTermination(
+                    5, TimeUnit.SECONDS
+            );
         }
 
         System.out.println("[TESTE] Servidor encerrado.");
+
+        assertNull(
+                erroHeartbeat.get(),
+                "Ocorreu uma falha no envio de heartbeat."
+        );
     }
 
-    // MÉTODOS AUXILIARES
+    // CONTROLE DE HEARTBEAT E CONEXÃO //
+
+    private void enviarHeartbeat(
+            DesceUmaServiceGrpc.DesceUmaServiceBlockingStub stub,
+            String token) {
+
+        HeartbeatResponse resposta = stub
+                .withDeadlineAfter(2, TimeUnit.SECONDS)
+                .heartbeat(
+                        AcaoSimplesRequest.newBuilder()
+                                .setCodigoSala(codigoSala)
+                                .setTokenJogador(token)
+                                .build()
+                );
+
+        assertTrue(resposta.getRecebido());
+    }
+
+    private void enviarHeartbeatPeriodico(
+            DesceUmaServiceGrpc.DesceUmaServiceBlockingStub stub,
+            String token) {
+
+        try {
+            enviarHeartbeat(stub, token);
+
+        } catch (RuntimeException | AssertionError erro) {
+
+            erroHeartbeat.compareAndSet(null, erro);
+        }
+    }
+
+    private void iniciarHeartbeats() {
+
+        enviarHeartbeat(stubVitor, tokenVitor);
+        enviarHeartbeat(stubYago, tokenYago);
+
+        executorHeartbeat =
+                Executors.newScheduledThreadPool(2);
+
+        executorHeartbeat.scheduleAtFixedRate(
+                () -> enviarHeartbeatPeriodico(
+                        stubVitor, tokenVitor
+                ),
+                2, 2, TimeUnit.SECONDS
+        );
+
+        executorHeartbeat.scheduleAtFixedRate(
+                () -> enviarHeartbeatPeriodico(
+                        stubYago, tokenYago
+                ),
+                2, 2, TimeUnit.SECONDS
+        );
+    }
+
+    private void aguardarJogadoresConectados()
+            throws InterruptedException {
+
+        Sala sala = salaService.buscarSala(codigoSala);
+
+        assertNotNull(sala);
+
+        long prazo = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(5);
+
+        while (System.nanoTime() - prazo < 0) {
+
+            if (sala.podeIniciar()) {
+                return;
+            }
+
+            Thread.sleep(50);
+        }
+
+        fail("Os jogadores não se conectaram dentro do prazo.");
+    }
+
+    // MÉTODOS AUXILIARES //
 
     private EstadoJogoRequest criarRequest(String token) {
 
@@ -148,14 +297,18 @@ public class DesceUmaPetiscosTest {
 
         return stubVitor
                 .withDeadlineAfter(5, TimeUnit.SECONDS)
-                .consultarEstadoJogo(criarRequest(tokenVitor));
+                .consultarEstadoJogo(
+                        criarRequest(tokenVitor)
+                );
     }
 
     private EstadoJogoResponse estadoYago() {
 
         return stubYago
                 .withDeadlineAfter(5, TimeUnit.SECONDS)
-                .consultarEstadoJogo(criarRequest(tokenYago));
+                .consultarEstadoJogo(
+                        criarRequest(tokenYago)
+                );
     }
 
     private EstadoJogoResponse consultarEstado(String nome) {
@@ -225,7 +378,9 @@ public class DesceUmaPetiscosTest {
             request.setIndicePeca(indicePeca);
         }
 
-        return stubDe(nome).utilizarPetisco(request.build());
+        return stubDe(nome).utilizarPetisco(
+                request.build()
+        );
     }
 
     private EstadoJogoResponse aguardarFase(
@@ -235,15 +390,20 @@ public class DesceUmaPetiscosTest {
         long prazo = System.nanoTime()
                 + TimeUnit.SECONDS.toNanos(limiteSegundos);
 
+        // Aguarda a janela das requisições anteriores.
+        Thread.sleep(1000);
+
         while (System.nanoTime() - prazo < 0) {
 
             EstadoJogoResponse estado = estadoVitor();
 
-            if (estado.getFase() == faseEsperada) {
+            if (estado.getFase() == faseEsperada
+                    && !estado.getPartidaPausada()) {
+
                 return estado;
             }
 
-            Thread.sleep(100);
+            Thread.sleep(500);
         }
 
         fail("Tempo excedido aguardando fase: " + faseEsperada);
@@ -251,7 +411,7 @@ public class DesceUmaPetiscosTest {
         return null;
     }
 
-    // SIMULAR O ENCERRAMENTO DE UMA RODADA
+    // SIMULAR O ENCERRAMENTO DE UMA RODADA //
 
     private String finalizarRodada() {
 
@@ -330,7 +490,7 @@ public class DesceUmaPetiscosTest {
         return nomeVencedor;
     }
 
-    // AVANÇAR ATÉ A PRIMEIRA LOJA
+    // AVANÇAR ATÉ A PRIMEIRA LOJA //
 
     private String abrirPrimeiraLoja() {
 
@@ -389,6 +549,8 @@ public class DesceUmaPetiscosTest {
                 estado.getTempoLojaRestanteSegundos() <= 30
         );
 
+        assertFalse(estado.getPartidaPausada());
+
         System.out.println(
                 "[OK] Vencedor acumulou 4 moedas."
         );
@@ -400,7 +562,7 @@ public class DesceUmaPetiscosTest {
         return vencedorSegunda;
     }
 
-    // TESTE 1 - OVO COLORIDO E REGRAS DA LOJA
+    // TESTE 1 - OVO COLORIDO E REGRAS DA LOJA //
 
     @Test
     void deveComprarEUtilizarOvoColorido() throws Exception {
@@ -411,7 +573,7 @@ public class DesceUmaPetiscosTest {
 
         String perdedor = adversarioDe(vencedor);
 
-        // Impede jogadas durante a loja
+        // Impede jogadas durante a loja.
 
         StatusRuntimeException erro = assertThrows(
                 StatusRuntimeException.class,
@@ -432,7 +594,7 @@ public class DesceUmaPetiscosTest {
                 "[OK] Jogadas bloqueadas durante a loja."
         );
 
-        // Perdedor não recebeu moedas
+        // Perdedor não recebeu moedas.
 
         assertEquals(
                 0,
@@ -456,7 +618,7 @@ public class DesceUmaPetiscosTest {
                 "[OK] Compra sem saldo recusada."
         );
 
-        // Compra do Ovo Colorido
+        // Compra do Ovo Colorido.
 
         ComprarPetiscoResponse compra = comprarPetisco(
                 vencedor,
@@ -491,7 +653,7 @@ public class DesceUmaPetiscosTest {
                 "[OK] Ovo Colorido comprado por 2 moedas."
         );
 
-        // Segunda compra deve ser recusada
+        // Segunda compra deve ser recusada.
 
         ComprarPetiscoResponse segundaCompra =
                 comprarPetisco(
@@ -508,7 +670,7 @@ public class DesceUmaPetiscosTest {
                 "[OK] Limite de uma compra respeitado."
         );
 
-        // Privacidade do inventário
+        // Privacidade do inventário.
 
         assertEquals(
                 TipoPetiscoMensagem.PETISCO_NAO_INFORMADO,
@@ -540,7 +702,7 @@ public class DesceUmaPetiscosTest {
                 consultarEstado(perdedor)
                         .getMinhaMaoList();
 
-        // Utiliza o Ovo Colorido
+        // Utiliza o Ovo Colorido.
 
         UtilizarPetiscoResponse uso = utilizarPetisco(
                 vencedor,
@@ -577,14 +739,14 @@ public class DesceUmaPetiscosTest {
                 "[OK] Duração da revelação: 5 segundos."
         );
 
-        // Petisco deve ter sido consumido
+        // Petisco deve ter sido consumido.
 
         assertEquals(
                 TipoPetiscoMensagem.PETISCO_NAO_INFORMADO,
                 consultarEstado(vencedor).getMeuPetisco()
         );
 
-        // Não pode utilizar novamente
+        // Não pode utilizar novamente.
 
         UtilizarPetiscoResponse segundoUso =
                 utilizarPetisco(
@@ -607,7 +769,7 @@ public class DesceUmaPetiscosTest {
         );
     }
 
-    // TESTE 2 - COXINHA
+    // TESTE 2 - COXINHA //
 
     @Test
     void deveComprarEUtilizarCoxinha() throws Exception {
@@ -664,7 +826,7 @@ public class DesceUmaPetiscosTest {
                 consultarEstado(adversario)
                         .getMinhaMaoList();
 
-        // Não informou o índice da peça
+        // Não informou o índice da peça.
 
         UtilizarPetiscoResponse usoInvalido =
                 utilizarPetisco(
@@ -687,7 +849,7 @@ public class DesceUmaPetiscosTest {
                 "[OK] Utilização sem índice recusada."
         );
 
-        // Troca a primeira peça
+        // Troca a primeira peça.
 
         UtilizarPetiscoResponse uso =
                 utilizarPetisco(
@@ -763,7 +925,7 @@ public class DesceUmaPetiscosTest {
         );
     }
 
-    // TESTE 3 - TORRESMO
+    // TESTE 3 - TORRESMO //
 
     @Test
     void deveComprarEUtilizarTorresmo() throws Exception {
@@ -834,7 +996,7 @@ public class DesceUmaPetiscosTest {
                 "[OK] Fase de preparação iniciada."
         );
 
-        // Não pode jogar durante a preparação
+        // Não pode jogar durante a preparação.
 
         StatusRuntimeException erro = assertThrows(
                 StatusRuntimeException.class,
@@ -934,7 +1096,7 @@ public class DesceUmaPetiscosTest {
         );
     }
 
-    // TESTE 4 - TEMPORIZADOR DA PREPARAÇÃO
+    // TESTE 4 - TEMPORIZADOR DA PREPARAÇÃO //
 
     @Test
     void deveEncerrarPreparacaoAutomaticamente()
@@ -1002,7 +1164,7 @@ public class DesceUmaPetiscosTest {
         );
     }
 
-    // TESTE 5 - CONFIRMAÇÃO DA PREPARAÇÃO
+    // TESTE 5 - CONFIRMAÇÃO DA PREPARAÇÃO //
 
     @Test
     void deveConfirmarPreparacaoSemUsarTorresmo()
@@ -1064,7 +1226,7 @@ public class DesceUmaPetiscosTest {
         );
     }
 
-    // TESTE 6 - DESCONEXÃO E RECONEXÃO DURANTE A LOJA
+    // TESTE 6 - DESCONEXÃO E RECONEXÃO DURANTE A LOJA //
 
     @Test
     void deveReconectarDuranteLoja() throws Exception {
@@ -1073,36 +1235,22 @@ public class DesceUmaPetiscosTest {
                 "\n[TESTE] RECONEXÃO DURANTE A LOJA"
         );
 
-        ObservadorEstado observadorVitor =
-                new ObservadorEstado();
-
-        ObservadorEstado observadorYago =
-                new ObservadorEstado();
-
         ObservadorEstado reconexao =
                 new ObservadorEstado();
 
         try {
 
-            observadorVitor.iniciar(
-                    canalVitor,
-                    criarRequest(tokenVitor)
-            );
-
-            observadorYago.iniciar(
-                    canalYago,
-                    criarRequest(tokenYago)
-            );
-
             observadorVitor.aguardar(
-                    estado -> estado.getJogadoresList()
+                    estado -> estado.getJogadoresCount() == 2
+                            && estado.getJogadoresList()
                             .stream()
                             .allMatch(JogadorMensagem::getConectado),
                     5
             );
 
             observadorYago.aguardar(
-                    estado -> estado.getJogadoresList()
+                    estado -> estado.getJogadoresCount() == 2
+                            && estado.getJogadoresList()
                             .stream()
                             .allMatch(JogadorMensagem::getConectado),
                     5
@@ -1150,27 +1298,78 @@ public class DesceUmaPetiscosTest {
                     "[OK] Compra recebida pelo streaming."
             );
 
-            // Desconecta o jogador que comprou
+            // Desconecta o jogador que comprou.
 
             observadorVencedor.cancelar();
 
-            observadorAdversario.aguardar(
-                    estado -> estado.getFase()
-                            == FasePartidaMensagem.LOJA_PETISCOS
-                            && !buscarJogador(
-                            estado, vencedor
-                    ).getConectado(),
-                    5
+            EstadoJogoResponse estadoPausado =
+                    observadorAdversario.aguardar(
+                            estado -> estado.getFase()
+                                    == FasePartidaMensagem.LOJA_PETISCOS
+                                    && estado.getPartidaPausada()
+                                    && !buscarJogador(
+                                    estado, vencedor
+                            ).getConectado(),
+                            5
+                    );
+
+            assertTrue(estadoPausado.getPartidaPausada());
+
+            assertTrue(
+                    estadoPausado.getJogadoresDesconectadosList()
+                            .contains(vencedor)
+            );
+
+            assertTrue(
+                    estadoPausado.getTempoReconexaoRestanteSegundos() > 0
+            );
+
+            assertTrue(
+                    estadoPausado.getTempoReconexaoRestanteSegundos() <= 30
             );
 
             System.out.println(
                     "[OK] Desconexão identificada."
             );
 
+            System.out.println(
+                    "[OK] Competição pausada."
+            );
+
+            // Verifica se o temporizador da loja foi congelado.
+
+            long tempoLojaPausada =
+                    estadoPausado.getTempoLojaRestanteSegundos();
+
+            Thread.sleep(1500);
+
+            EstadoJogoResponse estadoDurantePausa =
+                    consultarEstado(adversarioDe(vencedor));
+
+            assertTrue(
+                    estadoDurantePausa.getPartidaPausada()
+            );
+
+            assertEquals(
+                    tempoLojaPausada,
+                    estadoDurantePausa.getTempoLojaRestanteSegundos()
+            );
+
+            System.out.println(
+                    "[OK] Temporizador congelado durante a pausa."
+            );
+
+            // Reconecta utilizando o mesmo canal e token.
+
             ManagedChannel canalReconexao =
                     vencedor.equals("Vitor")
                             ? canalVitor
                             : canalYago;
+
+            enviarHeartbeat(
+                    stubDe(vencedor),
+                    tokenDe(vencedor)
+            );
 
             reconexao.iniciar(
                     canalReconexao,
@@ -1182,11 +1381,24 @@ public class DesceUmaPetiscosTest {
                             estado -> estado.getFase()
                                     == FasePartidaMensagem.LOJA_PETISCOS
                                     && estado.getJaCompreiNestaLoja()
+                                    && !estado.getPartidaPausada()
                                     && buscarJogador(
                                     estado, vencedor
                             ).getConectado(),
                             5
                     );
+
+            assertFalse(recuperado.getPartidaPausada());
+
+            assertEquals(
+                    0,
+                    recuperado.getJogadoresDesconectadosCount()
+            );
+
+            assertEquals(
+                    0L,
+                    recuperado.getTempoReconexaoRestanteSegundos()
+            );
 
             assertEquals(
                     TipoPetiscoMensagem.OVO_COLORIDO,
@@ -1206,11 +1418,12 @@ public class DesceUmaPetiscosTest {
 
             assertTrue(
                     recuperado.getTempoLojaRestanteSegundos()
-                            <= loja.getTempoLojaRestanteSegundos()
+                            <= tempoLojaPausada
             );
 
             observadorAdversario.aguardar(
-                    estado -> buscarJogador(
+                    estado -> !estado.getPartidaPausada()
+                            && buscarJogador(
                             estado, vencedor
                     ).getConectado(),
                     5
@@ -1221,6 +1434,10 @@ public class DesceUmaPetiscosTest {
             );
 
             System.out.println(
+                    "[OK] Competição retomada."
+            );
+
+            System.out.println(
                     "[OK] Saldo e petisco preservados."
             );
 
@@ -1228,13 +1445,14 @@ public class DesceUmaPetiscosTest {
                     "[OK] Temporizador da loja preservado."
             );
 
-            // A loja deve fechar mesmo após a reconexão
+            // A loja deve fechar mesmo após a reconexão.
 
             EstadoJogoResponse novaRodada =
                     reconexao.aguardar(
                             estado -> estado.getFase()
                                     == FasePartidaMensagem.EM_ANDAMENTO
-                                    && estado.getNumeroRodada() == 3,
+                                    && estado.getNumeroRodada() == 3
+                                    && !estado.getPartidaPausada(),
                             35
                     );
 
@@ -1247,7 +1465,8 @@ public class DesceUmaPetiscosTest {
                     observadorAdversario.aguardar(
                             estado -> estado.getFase()
                                     == FasePartidaMensagem.EM_ANDAMENTO
-                                    && estado.getNumeroRodada() == 3,
+                                    && estado.getNumeroRodada() == 3
+                                    && !estado.getPartidaPausada(),
                             5
                     );
 
@@ -1256,7 +1475,7 @@ public class DesceUmaPetiscosTest {
                     estadoAdversario.getMinhaMaoCount()
             );
 
-            // As mãos não devem compartilhar peças
+            // As mãos não devem compartilhar peças.
 
             for (PecaMensagem peca :
                     novaRodada.getMinhaMaoList()) {
@@ -1297,7 +1516,7 @@ public class DesceUmaPetiscosTest {
         }
     }
 
-    // FORMATAÇÃO DAS PEÇAS PARA EXIBIÇÃO NO CONSOLE
+    // FORMATAÇÃO DAS PEÇAS PARA EXIBIÇÃO NO CONSOLE //
 
     private String formatarMao(List<PecaMensagem> mao) {
 
@@ -1315,7 +1534,7 @@ public class DesceUmaPetiscosTest {
         return texto.toString().trim();
     }
 
-    // OBSERVADOR DO STREAMING
+    // OBSERVADOR DO STREAMING //
 
     private static class ObservadorEstado
             implements StreamObserver<EstadoJogoResponse> {

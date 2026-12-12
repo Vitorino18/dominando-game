@@ -2,7 +2,7 @@ package server;
 
 import br.com.dominando.server.ConfiguracaoServidor;
 import br.com.dominando.server.Sala;
-import br.com.dominando.server.SalaService;
+import br.com.dominando.service.SalaService;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
