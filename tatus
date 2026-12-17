@@ -1,0 +1,24 @@
+ pom.xml                                            |   8 [32m+[m
+ src/main/java/br/com/dominando/model/Partida.java  |  15 [32m+[m
+ src/main/java/br/com/dominando/modos/ModoJogo.java |   7 [32m+[m
+ .../dominando/modos/solo/bot/EstrategiaBot.java    |   9 [32m+[m
+ .../modos/solo/bot/EstrategiaMediana.java          |  82 [32m+++[m
+ .../br/com/dominando/modos/solo/bot/JogadaBot.java |   7 [32m+[m
+ .../solo/controller/PartidaSoloController.java     |  53 [32m++[m
+ .../modos/solo/dto/EstadoJogadorSolo.java          |   5 [32m+[m
+ .../modos/solo/dto/EstadoPartidaSolo.java          |  40 [32m++[m
+ .../dominando/modos/solo/dto/EstadoPecaSolo.java   |   4 [32m+[m
+ .../modos/solo/mapper/EstadoSoloMapper.java        | 139 [32m++++[m
+ .../dominando/modos/solo/model/PartidaSolo.java    | 100 [32m+++[m
+ .../dominando/modos/solo/service/BotService.java   |  94 [32m+++[m
+ .../modos/solo/service/PartidaSoloService.java     | 133 [32m++++[m
+ .../modos/solo/service/PetiscoBotService.java      | 176 [32m+++++[m
+ src/test/java/modo/solo/BotServiceTest.java        | 551 [32m++++++++++++++[m
+ src/test/java/modo/solo/EstadoSoloMapperTest.java  | 647 [32m+++++++++++++++++[m
+ src/test/java/modo/solo/EstrategiaMedianaTest.java | 258 [32m+++++++[m
+ .../java/modo/solo/PartidaSoloCompletaTest.java    | 717 [32m++++++++++++++++++[m
+ .../java/modo/solo/PartidaSoloControllerTest.java  | 452 [32m++++++++++++[m
+ .../java/modo/solo/PartidaSoloServiceTest.java     | 577 [32m+++++++++++++++[m
+ src/test/java/modo/solo/PartidaSoloTest.java       | 382 [32m++++++++++[m
+ src/test/java/modo/solo/PetiscoBotServiceTest.java | 797 [32m+++++++++++++++++++++[m
+ 23 files changed, 5253 insertions(+)
