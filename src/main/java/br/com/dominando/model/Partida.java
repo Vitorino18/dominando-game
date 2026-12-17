@@ -209,6 +209,7 @@ public class Partida {
     public boolean isTurnoIniciado() {
         return turnoIniciado;
     }
+
     public boolean primeiraJogadaRealizada() {
         return !mesa.getPecasMesa().isEmpty();
     }
@@ -266,6 +267,20 @@ public class Partida {
 
         turnoService.definirPrimeiroJogador(indiceMaior);
         buchaObrigatoria = pecaObrigatoria;
+    }
+
+    // metodo para o bot //
+    public boolean podeJogarPeca(Peca peca, LadoMesa lado) {
+        if (peca == null || lado == null || terminouRodada()) {
+            return false;
+        }
+        if (!getJogadorVez().possuiPeca(peca)) {
+            return false;
+        }
+        if (buchaObrigatoria != null && !peca.equals(buchaObrigatoria)) {
+            return false;
+        }
+        return mesaService.jogadaValida(peca, lado);
     }
 
 
